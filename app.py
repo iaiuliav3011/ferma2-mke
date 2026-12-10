@@ -124,7 +124,9 @@ def get_default_truss():
         nodes.append({"Узел": 7 + i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 3.0,
                       "Опора X": False, "Опора Y": True, "Опора Z": False})
 
-    default_prof = CATALOG_ITEMS[len(CATALOG_ITEMS) // 3]["name"] if CATALOG_ITEMS else ""
+    sq_list = filter_catalog_by_type("Трубы квадратные (ГОСТ 30245)")
+    default_prof = sq_list[len(sq_list) // 3]["name"] if sq_list else (CATALOG_ITEMS[0]["name"] if CATALOG_ITEMS else "")
+
     pairs = [
         (0, 1, "Нижний пояс"), (1, 2, "Нижний пояс"), (2, 3, "Нижний пояс"),
         (3, 4, "Нижний пояс"), (4, 5, "Нижний пояс"), (5, 6, "Нижний пояс"),
@@ -271,6 +273,17 @@ def optimize_truss_sections(
 
     current_profiles = elems_df["Начальный профиль"].tolist()
     iter_log = []
+    _, init_forces_kn, init_geom = solve_truss_fem(
+        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+    )
+    init_k_list = []
+    init_mass_list = []
+    for idx, er in elems_df.iterrows():
+        grp = str(er.get("Группа", "Раскос"))
+        prof_init = init_geom[idx][4]
+        chk_init = check_element_sp16(init_forces_kn[idx], init_geom[idx][2], grp, prof_init, Ry_mpa, gamma_c)
+        init_k_list.append(round(chk_init["k_max"], 3))
+        init_mass_list.append(prof_init["mass"] * init_geom[idx][2])
 
     for outer_it in range(1, max_outer_iter + 1):
         U, forces_kn, elem_geom = solve_truss_fem(
@@ -346,20 +359,23 @@ def optimize_truss_sections(
             "Группа": grp,
             "Длина L, м": round(L_m, 2),
             "Усилие N, кН": round(N_kn, 2),
+            "Исходный профиль": str(er["Начальный профиль"]),
+            "Исх. K_исп": init_k_list[idx],
             "Подобранный профиль": prof_info["name"],
+            "Нов. K_исп": round(chk["k_max"], 3),
+            "Цель K": round(k_target, 2),
             "A, см²": prof_info["A_cm2"],
             "Масса, кг": round(mass_el, 1),
             "K прочн.": round(chk["k_str"], 3),
             "K устойч.": round(chk["k_stab"], 3),
             "K гибк.": round(chk["k_lam"], 3),
-            "Макс. K_исп": round(chk["k_max"], 3),
-            "Цель K": round(k_target, 2),
             "Статус": verdict,
             "_i1": i1, "_i2": i2,
         })
 
     coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
-    return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U
+    return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U, sum(init_mass_list)
+
 with st.sidebar:
     st.header("1. Целевые коэффициенты использования K_исп")
     st.caption("Программа подберёт минимальный профиль так, чтобы K_исп не превышал заданное значение:")
@@ -438,14 +454,21 @@ with tab1:
                     "Группа",
                     options=["Нижний пояс", "Верхний пояс", "Опорная стойка", "Стойка", "Раскос"],
                     required=True
-                )
+                ),
+                "Начальный профиль": st.column_config.SelectboxColumn(
+                    "Начальный профиль",
+                    options=[it["name"] for it in CATALOG_ITEMS],
+                    required=True
+                ),
             }
-        )
+
 
 try:
     allowed_cat = filter_catalog_by_type(type_filter)
     Ry_val = STEEL_RY[steel_grade]
-    res_df, log_df, coords, U_vec = optimize_truss_sections(
+    res_df, log_df, coords, U_vec, init_mass = optimize_truss_sections(
+
+
         nodes_df, elems_df, loads_df,
         target_k_dict=target_k_dict,
         allowed_catalog=allowed_cat,
@@ -458,12 +481,14 @@ try:
     with tab2:
         m1, m2, m3, m4 = st.columns(4)
         tot_mass = res_df["Масса, кг"].sum()
-        max_k_all = res_df["Макс. K_исп"].max()
+        max_k_init = res_df["Исх. K_исп"].max()
+        max_k_new = res_df["Нов. K_исп"].max()
         max_uz = abs(U_vec.reshape((-1, 3))[:, 2]).max() * 1000.0
-        m1.metric("Общая масса фермы", f"{tot_mass:.1f} кг")
-        m2.metric("Макс. K_исп по ферме", f"{max_k_all:.3f}")
+        m1.metric("Масса фермы (Было → Стало)", f"{tot_mass:.1f} кг", delta=f"{tot_mass - init_mass:+.1f} кг (было {init_mass:.1f})")
+        m2.metric("Макс. K_исп (Было → Стало)", f"{max_k_new:.3f}", delta=f"{max_k_new - max_k_init:+.3f} (было {max_k_init:.3f})", delta_color="inverse")
         m3.metric("Макс. вертикальный прогиб", f"{max_uz:.2f} мм")
         m4.metric("Итераций подбора", f"{len(log_df)}")
+
 
         st.subheader("Ведомость подобранных сечений и проверок (СП 16.13330)")
         show_df = res_df.drop(columns=["_i1", "_i2"])
@@ -476,8 +501,9 @@ try:
                 Кол_во=("Стержень", "count"),
                 Общая_длина_м=("Длина L, м", "sum"),
                 Масса_группы_кг=("Масса, кг", "sum"),
-                Макс_K_исп=("Макс. K_исп", "max"),
+                Нов_K_исп=("Нов. K_исп", "max"),
             )
+        
             st.dataframe(grp_summary, use_container_width=True, hide_index=True)
         with c_l2:
             st.markdown("**Ход сходимости итерационного подбора**")
@@ -502,7 +528,7 @@ try:
         fig3d = go.Figure()
         for _, r in res_df.iterrows():
             p1, p2 = coords[int(r["_i1"])], coords[int(r["_i2"])]
-            k_val = r["Макс. K_исп"]
+            k_val = r["Нов. K_исп"]
             k_t = r["Цель K"]
             if k_val > 1.0:
                 col_c = "crimson"
