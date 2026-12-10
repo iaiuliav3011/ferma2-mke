@@ -425,7 +425,6 @@ with st.sidebar:
     "Все профили из базы",
 ])
 
-    ]
     unify_by_group = st.checkbox("Унифицировать сечение внутри каждой группы", value=True)
     add_sw = st.checkbox("Учитывать собственный вес при пересчёте", value=True)
 
