@@ -31,25 +31,43 @@ MU_DEFAULT = {
 }
 
 def build_catalog_list():
-    """Преобразует словарь SORTAMENT в отсортированный по площади список профилей."""
+    """Универсальный разбор SORTAMENT из sortament_db.py."""
     items = []
-    for name, vals in SORTAMENT.items():
-        if isinstance(vals, (tuple, list)) and len(vals) >= 4:
-            A_cm2 = float(vals[0])
-            b_mm = float(vals[1])
-            h_mm = float(vals[2])
-            i_min = float(vals[3])
-            if A_cm2 > 0 and i_min > 0:
-                items.append({
-                    "name": str(name),
-                    "A_cm2": A_cm2,
-                    "b_mm": b_mm,
-                    "h_mm": h_mm,
-                    "i_min": i_min,
-                    "mass": round(A_cm2 * 0.785, 2),
-                })
+
+    def parse_entry(name, vals):
+        if isinstance(vals, dict):
+            for sub_name, sub_vals in vals.items():
+                parse_entry(f"{name}: {sub_name}", sub_vals)
+            return
+        if isinstance(vals, (tuple, list)):
+            nums = []
+            for x in vals:
+                try:
+                    nums.append(float(x))
+                except (ValueError, TypeError):
+                    pass
+            if len(nums) >= 2:
+                A_cm2 = nums[0]
+                i_min = nums[-1]
+                b_mm = nums[1] if len(nums) >= 3 else 0.0
+                h_mm = nums[2] if len(nums) >= 4 else b_mm
+                if A_cm2 > 0 and i_min > 0:
+                    items.append({
+                        "name": str(name),
+                        "A_cm2": A_cm2,
+                        "b_mm": b_mm,
+                        "h_mm": h_mm,
+                        "i_min": i_min,
+                        "mass": round(A_cm2 * 0.785, 2),
+                    })
+
+    for k, v in SORTAMENT.items():
+        if "своё" not in str(k).lower():
+            parse_entry(k, v)
+
     items.sort(key=lambda x: (x["A_cm2"], -x["i_min"]))
     return items
+
 
 CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
