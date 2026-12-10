@@ -73,21 +73,48 @@ CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
 def filter_catalog_by_type(type_filter):
-    """Фильтрует доступный сортамент по выбранному типу проката."""
+    """Разделяет полые трубы со стенкой (кв., прям., круг.), сплошной прокат и фасонные профили."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
+
+    is_solid = lambda n: ("2591" in n or "2590" in n or "полоса" in n.lower())
+    no_solid = [it for it in CATALOG_ITEMS if not is_solid(it["name"])]
+
+    if "Трубы квадратные (со стенкой" in type_filter:
+        res = [it for it in no_solid if "квадрат" in it["name"].lower() or "8639" in it["name"]]
+        return res if res else no_solid
+
+    if "Трубы прямоугольные (со стенкой" in type_filter:
+        res = [it for it in no_solid if "прямоугол" in it["name"].lower() or "8645" in it["name"]]
+        return res if res else no_solid
+
+    if "Трубы круглые (со стенкой" in type_filter:
+        res = [
+            it for it in no_solid
+            if ("труба" in it["name"].lower() or "10704" in it["name"] or "8732" in it["name"] or "круг" in it["name"].lower())
+            and "квадрат" not in it["name"].lower()
+            and "прямоугол" not in it["name"].lower()
+        ]
+        return res if res else no_solid
+
+    if "Квадрат сплошной" in type_filter:
+        res = [it for it in CATALOG_ITEMS if "2591" in it["name"] or ("квадрат" in it["name"].lower() and "труба" not in it["name"].lower())]
+        return res if res else CATALOG_ITEMS
+
+    if "Круг сплошной" in type_filter:
+        res = [it for it in CATALOG_ITEMS if "2590" in it["name"] or ("круг" in it["name"].lower() and "труба" not in it["name"].lower())]
+        return res if res else CATALOG_ITEMS
+
     kw_map = {
-        "Трубы квадратные (ГОСТ 30245)": "квадрат",
-        "Трубы прямоугольные (ГОСТ 30245)": "прямоугол",
-        "Трубы круглые (ГОСТ 10704 / 8732)": "труба",
-        "Уголки равнополочные (ГОСТ 8509)": "L ",
         "Уголки парные тавром (2L)": "2L",
+        "Уголки равнополочные (ГОСТ 8509)": "L ",
         "Двутавры (ГОСТ Р 57837 / 8239)": "двутавр",
         "Швеллеры (ГОСТ 8240)": "швеллер",
     }
     kw = kw_map.get(type_filter, "").lower()
-    res = [it for it in CATALOG_ITEMS if kw in it["name"].lower()]
-    return res if res else CATALOG_ITEMS
+    res = [it for it in no_solid if kw in it["name"].lower()]
+    return res if res else no_solid
+
 
 def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0):
     """Вычисляет коэффициент продольного изгиба phi по СП 16.13330 (тип сечения b)."""
@@ -124,7 +151,7 @@ def get_default_truss():
         nodes.append({"Узел": 7 + i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 3.0,
                       "Опора X": False, "Опора Y": True, "Опора Z": False})
 
-    sq_list = filter_catalog_by_type("Трубы квадратные (ГОСТ 30245)")
+     sq_list = filter_catalog_by_type("Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)")
     default_prof = sq_list[len(sq_list) // 3]["name"] if sq_list else (CATALOG_ITEMS[0]["name"] if CATALOG_ITEMS else "")
 
     pairs = [
@@ -385,17 +412,19 @@ with st.sidebar:
     k_str = st.slider("Промежуточные стойки (K_исп ≤):", 0.30, 1.00, 0.80, 0.05)
     k_diag = st.slider("Раскосы (K_исп ≤):", 0.30, 1.00, 0.80, 0.05)
 
-    st.header("2. Нормы и сортамент для подбора")
-    steel_grade = st.selectbox("Марка стали (СП 16.13330):", list(STEEL_RY.keys()), index=1)
-    gamma_c = st.number_input("Коэф. условий работы γc:", 0.70, 1.10, 1.00, 0.05)
     type_filter = st.selectbox("Тип сечений для подбора:", [
-        "Трубы квадратные (ГОСТ 30245)",
-        "Трубы прямоугольные (ГОСТ 30245)",
-        "Уголки парные тавром (2L)",
-        "Уголки равнополочные (ГОСТ 8509)",
-        "Двутавры (ГОСТ Р 57837 / 8239)",
-        "Швеллеры (ГОСТ 8240)",
-        "Все профили из базы",
+    "Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)",
+    "Трубы прямоугольные (со стенкой, ГОСТ 30245 / 8645)",
+    "Трубы круглые (со стенкой, ГОСТ 10704 / 8732)",
+    "Квадрат сплошной (ГОСТ 2591-2006)",
+    "Круг сплошной (ГОСТ 2590-2006)",
+    "Уголки парные тавром (2L)",
+    "Уголки равнополочные (ГОСТ 8509)",
+    "Двутавры (ГОСТ Р 57837 / 8239)",
+    "Швеллеры (ГОСТ 8240)",
+    "Все профили из базы",
+])
+
     ])
     unify_by_group = st.checkbox("Унифицировать сечение внутри каждой группы", value=True)
     add_sw = st.checkbox("Учитывать собственный вес при пересчёте", value=True)
