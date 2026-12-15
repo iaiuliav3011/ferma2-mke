@@ -69,48 +69,51 @@ def build_catalog_list():
 CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
-def filter_catalog_by_type(type_filter):
-    """Разделяет полые трубы со стенкой, сплошной прокат и фасонные профили (с учётом сокращений ГОСТ)."""
+ddef filter_catalog_by_type(type_filter):
+    """Разделяет полые трубы со стенкой по геометрии сечения (b x h) и фасонный прокат."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
 
     is_solid = lambda n: ("2591" in n or "2590" in n or "полоса" in n.lower())
     no_solid = [it for it in CATALOG_ITEMS if not is_solid(it["name"])]
 
+    # Все полые трубы (ГОСТ 30245, 8639, 8645, 10704, 8732, 3262 или со словом 'труба')
+    all_pipes = [
+        it for it in no_solid
+        if any(w in it["name"].lower() for w in ("труба", "30245", "8639", "8645", "10704", "8732", "3262"))
+    ]
+
     if "Трубы квадратные (со стенкой" in type_filter:
         res = [
-            it for it in no_solid
-            if any(w in it["name"].lower() for w in ("квадрат", "кв.", "кв ", "8639"))
+            it for it in all_pipes
+            if ("кв" in it["name"].lower() or "8639" in it["name"])
+            or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) < 0.1)
         ]
-        return res if res else no_solid
+        return res if res else all_pipes
 
     if "Трубы прямоугольные (со стенкой" in type_filter:
         res = [
-            it for it in no_solid
-            if any(w in it["name"].lower() for w in ("прямоугол", "прям.", "прям ", "8645"))
+            it for it in all_pipes
+            if ("прям" in it["name"].lower() or "8645" in it["name"])
+            or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) >= 0.1)
         ]
-        return res if res else no_solid
+        return res if res else all_pipes
 
     if "Трубы круглые (со стенкой" in type_filter:
         res = [
-            it for it in no_solid
-            if "труба" in it["name"].lower()
-            and not any(w in it["name"].lower() for w in ("квадрат", "кв.", "кв ", "прямоугол", "прям.", "прям ", "8639", "8645"))
+            it for it in all_pipes
+            if any(w in it["name"].lower() for w in ("10704", "8732", "3262", "кр.", "круг", "ø"))
+            or (it["b_mm"] > 0 and it["h_mm"] <= 0.1)
+            or ("x" not in it["name"].lower() and "х" not in it["name"].lower())
         ]
-        return res if res else no_solid
+        return res if res else all_pipes
 
     if "Квадрат сплошной" in type_filter:
-        res = [
-            it for it in CATALOG_ITEMS
-            if "2591" in it["name"] or (("квадрат" in it["name"].lower() or "кв." in it["name"].lower()) and "труба" not in it["name"].lower())
-        ]
+        res = [it for it in CATALOG_ITEMS if "2591" in it["name"] or ("квадрат" in it["name"].lower() and "труба" not in it["name"].lower())]
         return res if res else CATALOG_ITEMS
 
     if "Круг сплошной" in type_filter:
-        res = [
-            it for it in CATALOG_ITEMS
-            if "2590" in it["name"] or (("круг" in it["name"].lower() or "кр." in it["name"].lower()) and "труба" not in it["name"].lower())
-        ]
+        res = [it for it in CATALOG_ITEMS if "2590" in it["name"] or ("круг" in it["name"].lower() and "труба" not in it["name"].lower())]
         return res if res else CATALOG_ITEMS
 
     kw_map = {
