@@ -363,7 +363,7 @@ def optimize_truss_sections(
         nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
     )
 
-    r    res_rows = []
+    res_rows = []
     for idx, er in elems_df.iterrows():
         grp = str(er.get("Группа", "Раскос"))
         k_target = float(target_k_dict.get(grp, 1.0))
