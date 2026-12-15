@@ -654,5 +654,8 @@ try:
                 ),
             })
             st.dataframe(k_check_df, use_container_width=True, hide_index=True)
+except Exception as exc:
+    st.error(f"Ошибка расчёта: {exc}")
+
     
                         
