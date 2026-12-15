@@ -173,7 +173,7 @@ def get_default_truss():
         {"Узел": 1, "Fx, кН": 50.0, "Fy, кН": 0.0, "Fz, кН": -100.0},
     ]
     return pd.DataFrame(nodes), pd.DataFrame(elems), pd.DataFrame(loads)
-    def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0, add_sw=False):
+def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0, add_sw=False):
     """Статический МКЭ-расчёт фермы."""
     node_ids = nodes_df["Узел"].astype(int).tolist()
     id_to_idx = {nid: idx for idx, nid in enumerate(node_ids)}
