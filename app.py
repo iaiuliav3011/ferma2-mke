@@ -173,6 +173,254 @@ def get_default_truss():
         {"Узел": 1, "Fx, кН": 50.0, "Fy, кН": 0.0, "Fz, кН": -100.0},
     ]
     return pd.DataFrame(nodes), pd.DataFrame(elems), pd.DataFrame(loads)
+    def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0, add_sw=False):
+    """Статический МКЭ-расчёт фермы."""
+    node_ids = nodes_df["Узел"].astype(int).tolist()
+    id_to_idx = {nid: idx for idx, nid in enumerate(node_ids)}
+    n_nodes = len(node_ids)
+    ndof = 3 * n_nodes
+    coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
+
+    fixed_dofs = set()
+    for idx, r in nodes_df.iterrows():
+        if bool(r.get("Опора X", False)):
+            fixed_dofs.add(3 * idx)
+        if bool(r.get("Опора Y", False)):
+            fixed_dofs.add(3 * idx + 1)
+        if bool(r.get("Опора Z", False)):
+            fixed_dofs.add(3 * idx + 2)
+    free_dofs = [d for d in range(ndof) if d not in fixed_dofs]
+
+    F = np.zeros(ndof)
+    for _, lr in loads_df.iterrows():
+        nid = int(lr["Узел"])
+        if nid in id_to_idx:
+            i = id_to_idx[nid]
+            F[3 * i] += float(lr.get("Fx, кН", 0.0))
+            F[3 * i + 1] += float(lr.get("Fy, кН", 0.0))
+            F[3 * i + 2] += float(lr.get("Fz, кН", 0.0))
+
+    K = np.zeros((ndof, ndof))
+    E_kpa = E_mpa * 1e3
+    elem_geom = []
+
+    for idx, er in elems_df.iterrows():
+        u1, u2 = int(er["Узел 1"]), int(er["Узел 2"])
+        i1, i2 = id_to_idx[u1], id_to_idx[u2]
+        dX = coords[i2] - coords[i1]
+        L = float(np.linalg.norm(dX))
+        if L < 1e-8:
+            raise ValueError(f"Нулевая длина стержня {er['Стержень']} ({u1}–{u2})")
+
+        prof_info = CATALOG_MAP.get(profiles_list[idx], CATALOG_ITEMS[0])
+        A_m2 = prof_info["A_cm2"] * 1e-4
+
+        if add_sw:
+            w_kn = (prof_info["mass"] * 9.81 / 1000.0) * L * 1.05
+            F[3 * i1 + 2] -= 0.5 * w_kn
+            F[3 * i2 + 2] -= 0.5 * w_kn
+
+        n_vec = dX / L
+        Ke = (E_kpa * A_m2 / L) * np.outer(n_vec, n_vec)
+
+        d1 = slice(3 * i1, 3 * i1 + 3)
+        d2 = slice(3 * i2, 3 * i2 + 3)
+        K[d1, d1] += Ke
+        K[d1, d2] -= Ke
+        K[d2, d1] -= Ke
+        K[d2, d2] += Ke
+
+        elem_geom.append((i1, i2, L, n_vec, prof_info))
+
+    K_ff = K[np.ix_(free_dofs, free_dofs)]
+    U = np.zeros(ndof)
+    U[free_dofs] = np.linalg.solve(K_ff, F[free_dofs])
+
+    forces_kn = []
+    for i1, i2, L, n_vec, prof_info in elem_geom:
+        du = U[3 * i2:3 * i2 + 3] - U[3 * i1:3 * i1 + 3]
+        eps = float(np.dot(n_vec, du)) / L
+        forces_kn.append(E_kpa * (prof_info["A_cm2"] * 1e-4) * eps)
+
+    return U, forces_kn, elem_geom
+
+def check_element_sp16(N_kn, L_m, group, prof_info, Ry_mpa, gamma_c, E_mpa=206000.0, brace_mult=None):
+    """Проверяет стержень по СП 16 с учётом раскрепления поясов из плоскости фермы."""
+    A_cm2 = prof_info["A_cm2"]
+    i_min = prof_info["i_min"]
+    mu_x = MU_DEFAULT.get(group, 1.0)
+    mu_y = brace_mult.get(group, mu_x) if brace_mult else mu_x
+
+    lefx_cm = mu_x * L_m * 100.0
+    lefy_cm = mu_y * L_m * 100.0
+    lam_x = lefx_cm / i_min
+    lam_y = lefy_cm / i_min
+    lam = max(lam_x, lam_y)
+
+    N_limit_str = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
+    k_str = abs(N_kn) / N_limit_str if N_limit_str > 0 else 999.0
+
+    if N_kn < -1e-4:
+        phi_x = calc_phi_sp16(lam_x, Ry_mpa, E_mpa)
+        phi_y = calc_phi_sp16(lam_y, Ry_mpa, E_mpa)
+        phi = min(phi_x, phi_y)
+        k_stab = abs(N_kn) / (phi * N_limit_str) if (phi * N_limit_str) > 0 else 999.0
+    else:
+        phi = 1.0
+        k_stab = 0.0
+
+    alpha_k = max(0.5, min(1.0, max(k_str, k_stab)))
+    lam_max = get_lambda_max(group, N_kn, Ry_mpa, E_mpa, alpha_k)
+    k_lam = lam / lam_max if lam_max > 0 else 999.0
+
+    k_max = max(k_str, k_stab, k_lam)
+    return {
+        "k_str": k_str,
+        "k_stab": k_stab,
+        "k_lam": k_lam,
+        "k_max": k_max,
+        "lam": lam,
+        "lam_x": lam_x,
+        "lam_y": lam_y,
+        "lam_max": lam_max,
+        "phi": phi,
+        "mu_y": mu_y,
+    }
+
+def optimize_truss_sections(
+    nodes_df, elems_df, loads_df,
+    target_k_dict, allowed_catalog,
+    Ry_mpa=240.0, gamma_c=1.0, unify_by_group=False,
+    add_sw=False, brace_mult=None, max_outer_iter=15
+):
+    """Итерационный подбор минимальных сечений под K_исп <= 1.0."""
+    nodes_df = pd.DataFrame(nodes_df).dropna(subset=["Узел", "X, м", "Y, м", "Z, м"]).reset_index(drop=True)
+    elems_df = pd.DataFrame(elems_df).dropna(subset=["Узел 1", "Узел 2"]).reset_index(drop=True)
+    loads_df = pd.DataFrame(loads_df).dropna(subset=["Узел"]).fillna(0.0).reset_index(drop=True)
+
+    current_profiles = elems_df["Начальный профиль"].tolist()
+    iter_log = []
+
+    _, init_forces_kn, init_geom = solve_truss_fem(
+        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+    )
+    init_k_list = []
+    init_mass_list = []
+    for idx, er in elems_df.iterrows():
+        grp = str(er.get("Группа", "Раскос"))
+        prof_init = init_geom[idx][4]
+        chk_init = check_element_sp16(
+            init_forces_kn[idx], init_geom[idx][2], grp, prof_init, Ry_mpa, gamma_c, brace_mult=brace_mult
+        )
+        init_k_list.append(round(chk_init["k_max"], 3))
+        init_mass_list.append(prof_init["mass"] * init_geom[idx][2])
+
+    for outer_it in range(1, max_outer_iter + 1):
+        U, forces_kn, elem_geom = solve_truss_fem(
+            nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+        )
+
+        picked_profiles = []
+        for idx, er in elems_df.iterrows():
+            grp = str(er.get("Группа", "Раскос"))
+            k_target = float(target_k_dict.get(grp, 1.0))
+            N_kn = forces_kn[idx]
+            L_m = elem_geom[idx][2]
+
+            chosen = allowed_catalog[-1]["name"]
+            for cand in allowed_catalog:
+                chk = check_element_sp16(
+                    N_kn, L_m, grp, cand, Ry_mpa, gamma_c, brace_mult=brace_mult
+                )
+                if chk["k_max"] <= k_target:
+                    chosen = cand["name"]
+                    break
+            picked_profiles.append(chosen)
+
+        if unify_by_group:
+            group_max_prof = {}
+            for idx, er in elems_df.iterrows():
+                grp = str(er.get("Группа", "Раскос"))
+                cand_info = CATALOG_MAP[picked_profiles[idx]]
+                if grp not in group_max_prof or cand_info["A_cm2"] > CATALOG_MAP[group_max_prof[grp]]["A_cm2"]:
+                    group_max_prof[grp] = picked_profiles[idx]
+            picked_profiles = [group_max_prof[str(er.get("Группа", "Раскос"))] for _, er in elems_df.iterrows()]
+
+        total_mass = sum(
+            CATALOG_MAP[picked_profiles[i]]["mass"] * elem_geom[i][2]
+            for i in range(len(elems_df))
+        )
+        changed = sum(1 for a, b in zip(current_profiles, picked_profiles) if a != b)
+        iter_log.append({
+            "Итерация": outer_it,
+            "Изменено стержней": changed,
+            "Общая масса фермы, кг": round(total_mass, 1),
+        })
+
+        current_profiles = picked_profiles
+        if changed == 0:
+            break
+
+    U, forces_kn, elem_geom = solve_truss_fem(
+        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+    )
+
+    res_rows = []
+    for idx, er in elems_df.iterrows():
+        grp = str(er.get("Группа", "Раскос"))
+        k_target = float(target_k_dict.get(grp, 1.0))
+        N_kn = forces_kn[idx]
+        i1, i2, L_m, _, prof_info = elem_geom[idx]
+        chk = check_element_sp16(
+            N_kn, L_m, grp, prof_info, Ry_mpa, gamma_c, brace_mult=brace_mult
+        )
+        mass_el = prof_info["mass"] * L_m
+
+        A_cm2 = prof_info["A_cm2"]
+        i_min = prof_info["i_min"]
+        sig_mpa = (abs(N_kn) * 10.0) / A_cm2 if A_cm2 > 0 else 0.0
+        N_cap = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
+
+        calc_str = f"{sig_mpa:.1f} / ({Ry_mpa:.0f}·{gamma_c:.2f}) = {chk['k_str']:.3f}"
+        if N_kn < -1e-4:
+            calc_stab = f"φ={chk['phi']:.3f}; {abs(N_kn):.1f}/({chk['phi']:.3f}·{N_cap:.1f}) = {chk['k_stab']:.3f}"
+        else:
+            calc_stab = "Растяжение (не треб.)"
+
+        ref_t = "табл. 32" if N_kn < -1e-4 else "табл. 33"
+        calc_lam = f"λ={chk['lam']:.1f} (λx={chk['lam_x']:.1f}; λy={chk['lam_y']:.1f}) / {chk['lam_max']:.1f} ({ref_t}) = {chk['k_lam']:.3f}"
+
+        verdict = "✅ Проходит (≤ 1,0)" if chk["k_max"] <= 1.0 else "❌ Не хватает сортамента (> 1,0)"
+
+        res_rows.append({
+            "Стержень": int(er["Стержень"]),
+            "Узел 1": int(er["Узел 1"]),
+            "Узел 2": int(er["Узел 2"]),
+            "Группа": grp,
+            "Длина L, м": round(L_m, 2),
+            "Усилие N, кН": round(N_kn, 2),
+            "Исходный профиль": str(er["Начальный профиль"]),
+            "Исх. K_исп": init_k_list[idx],
+            "Подобранный профиль": prof_info["name"],
+            "A, см²": A_cm2,
+            "i_min, см": i_min,
+            "Масса, кг": round(mass_el, 1),
+            "Напряжение σ = |N|/A, МПа": round(sig_mpa, 1),
+            "Прочность: σ/(Ry·γc) ≤ 1 (п. 7.1.1, ф. (5) СП 16)": calc_str,
+            "K прочн.": round(chk["k_str"], 3),
+            "Устойчивость: |N|/(φ·A·Ry·γc) ≤ 1 (п. 7.1.3, ф. (7), табл. 31 СП 16)": calc_stab,
+            "K устойч.": round(chk["k_stab"], 3),
+            "Гибкость: λ=(μ·L)/i_min ≤ λ_пред (п. 10.4.1, табл. 32–33 СП 16)": calc_lam,
+            "K гибк.": round(chk["k_lam"], 3),
+            "Нов. K_исп": round(chk["k_max"], 3),
+            "Цель K": round(k_target, 2),
+            "Статус": verdict,
+            "_i1": i1, "_i2": i2,
+        })
+
+    coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
+    return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U, sum(init_mass_list)
+
 with st.sidebar:
     st.header("1. Нормы и сортамент для подбора")
     steel_grade = st.selectbox("Марка стали (СП 16.13330):", list(STEEL_RY.keys()), index=1)
