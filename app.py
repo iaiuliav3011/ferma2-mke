@@ -251,40 +251,26 @@ def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0,
 
     return U, forces_kn, elem_geom
 
-def check_element_sp16(N_kn, L_m, group, prof_info, Ry_mpa, gamma_c, E_mpa=206000.0):
-    """Проверяет один стержень по СП 16 и возвращает коэффициенты использования."""
-    A_cm2 = prof_info["A_cm2"]
-    i_min = prof_info["i_min"]
-    mu = MU_DEFAULT.get(group, 1.0)
-    lef_cm = mu * L_m * 100.0
-    lam = lef_cm / i_min
+with tab1:
+    st.subheader("Раскрепление поясов из плоскости фермы (табл. 31б СП 16.13330)")
+    b_col1, b_col2 = st.columns(2)
+    brace_options = {
+        "В каждом узле панели (lef,y = 1.0 · L_панели)": 1.0,
+        "Через 1 узел / через панель (lef,y = 2.0 · L_панели)": 2.0,
+        "Через 2 узла (lef,y = 3.0 · L_панели)": 3.0,
+        "Без промежуточных раскреплений (весь пролёт, 6.0 · L_панели)": 6.0,
+    }
+    with b_col1:
+        top_brace_lbl = st.selectbox("Раскрепление верхнего пояса из плоскости:", list(brace_options.keys()), index=0)
+    with b_col2:
+        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", list(brace_options.keys()), index=3)
 
-    # 1. Проверка прочности: K_str = |N| / (A * Ry * gamma_c)
-    N_limit_str = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
-    k_str = abs(N_kn) / N_limit_str if N_limit_str > 0 else 999.0
-
-    # 2. Проверка устойчивости при сжатии: K_stab = |N| / (phi * A * Ry * gamma_c)
-    if N_kn < -1e-4:
-        phi = calc_phi_sp16(lam, Ry_mpa, E_mpa)
-        k_stab = abs(N_kn) / (phi * N_limit_str) if (phi * N_limit_str) > 0 else 999.0
-    else:
-        phi = 1.0
-        k_stab = 0.0
-
-    # 3. Проверка предельной гибкости: K_lam = lam / lam_max
-    alpha_k = max(0.5, min(1.0, max(k_str, k_stab)))
-    lam_max = get_lambda_max(group, N_kn, Ry_mpa, E_mpa, alpha_k)
-    k_lam = lam / lam_max if lam_max > 0 else 999.0
-
-    k_max = max(k_str, k_stab, k_lam)
-    return {
-        "k_str": k_str,
-        "k_stab": k_stab,
-        "k_lam": k_lam,
-        "k_max": k_max,
-        "lam": lam,
-        "lam_max": lam_max,
-        "phi": phi,
+    brace_mult = {
+        "Верхний пояс": brace_options[top_brace_lbl],
+        "Нижний пояс": brace_options[bot_brace_lbl],
+        "Опорная стойка": 1.0,
+        "Стойка": 0.8,
+        "Раскос": 0.8,
     }
 
 def optimize_truss_sections(
