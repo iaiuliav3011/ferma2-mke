@@ -3,7 +3,6 @@ import math
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import matplotlib.pyplot as plt
 import streamlit as st
 from sortament_db import get_full_sortament
 
@@ -21,7 +20,6 @@ STEEL_RY = {
     "С390": 380.0,
 }
 
-# Коэффициенты расчётной длины mu_ef для элементов ферм (СП 16.13330, табл. 31)
 MU_DEFAULT = {
     "Нижний пояс": 1.0,
     "Верхний пояс": 1.0,
@@ -68,12 +66,11 @@ def build_catalog_list():
     items.sort(key=lambda x: (x["A_cm2"], -x["i_min"]))
     return items
 
-
 CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
 def filter_catalog_by_type(type_filter):
-    """Разделяет полые трубы со стенкой (кв., прям., круг.), сплошной прокат и фасонные профили."""
+    """Разделяет полые трубы со стенкой, сплошной прокат и фасонные профили."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
 
@@ -115,9 +112,8 @@ def filter_catalog_by_type(type_filter):
     res = [it for it in no_solid if kw in it["name"].lower()]
     return res if res else no_solid
 
-
 def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0):
-    """Вычисляет коэффициент продольного изгиба phi по СП 16.13330 (тип сечения b)."""
+    """Коэффициент продольного изгиба phi по СП 16.13330 (тип сечения b)."""
     if lam <= 1e-6:
         return 1.0
     lam_bar = lam * math.sqrt(Ry_mpa / E_mpa)
@@ -132,17 +128,17 @@ def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0):
 def get_lambda_max(group, N_kn, Ry_mpa, E_mpa=206000.0, alpha_k=1.0):
     """Предельная гибкость по СП 16.13330 (табл. 32 и 33)."""
     alpha = max(0.5, min(1.0, alpha_k))
-    if N_kn < -1e-4:  # Сжатие
+    if N_kn < -1e-4:
         if group in ("Верхний пояс", "Опорная стойка"):
             return 180.0 - 60.0 * alpha
         return 210.0 - 60.0 * alpha
-    else:  # Растяжение или нулевой стержень
+    else:
         if group in ("Нижний пояс", "Верхний пояс", "Опорная стойка"):
             return 250.0
         return 350.0
 
 def get_default_truss():
-    """Стартовая ферма (14 узлов, 31 стержень с крестовой решёткой, L=18 м)."""
+    """Стартовая ферма (14 узлов, 31 стержень, L=18 м)."""
     nodes = []
     for i in range(7):
         nodes.append({"Узел": i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 0.0,
@@ -153,7 +149,6 @@ def get_default_truss():
 
     sq_list = filter_catalog_by_type("Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)")
     default_prof = sq_list[len(sq_list) // 3]["name"] if sq_list else (CATALOG_ITEMS[0]["name"] if CATALOG_ITEMS else "")
-
     pairs = [
         (0, 1, "Нижний пояс"), (1, 2, "Нижний пояс"), (2, 3, "Нижний пояс"),
         (3, 4, "Нижний пояс"), (4, 5, "Нижний пояс"), (5, 6, "Нижний пояс"),
@@ -178,263 +173,26 @@ def get_default_truss():
         {"Узел": 1, "Fx, кН": 50.0, "Fy, кН": 0.0, "Fz, кН": -100.0},
     ]
     return pd.DataFrame(nodes), pd.DataFrame(elems), pd.DataFrame(loads)
-def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0, add_sw=False):
-    """Выполняет статический МКЭ-расчёт фермы для заданного списка профилей."""
-    node_ids = nodes_df["Узел"].astype(int).tolist()
-    id_to_idx = {nid: idx for idx, nid in enumerate(node_ids)}
-    n_nodes = len(node_ids)
-    ndof = 3 * n_nodes
-    coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
-
-    fixed_dofs = set()
-    for idx, r in nodes_df.iterrows():
-        if bool(r.get("Опора X", False)):
-            fixed_dofs.add(3 * idx)
-        if bool(r.get("Опора Y", False)):
-            fixed_dofs.add(3 * idx + 1)
-        if bool(r.get("Опора Z", False)):
-            fixed_dofs.add(3 * idx + 2)
-    free_dofs = [d for d in range(ndof) if d not in fixed_dofs]
-
-    F = np.zeros(ndof)
-    for _, lr in loads_df.iterrows():
-        nid = int(lr["Узел"])
-        if nid in id_to_idx:
-            i = id_to_idx[nid]
-            F[3 * i] += float(lr.get("Fx, кН", 0.0))
-            F[3 * i + 1] += float(lr.get("Fy, кН", 0.0))
-            F[3 * i + 2] += float(lr.get("Fz, кН", 0.0))
-
-    K = np.zeros((ndof, ndof))
-    E_kpa = E_mpa * 1e3
-    elem_geom = []
-
-    for idx, er in elems_df.iterrows():
-        u1, u2 = int(er["Узел 1"]), int(er["Узел 2"])
-        i1, i2 = id_to_idx[u1], id_to_idx[u2]
-        dX = coords[i2] - coords[i1]
-        L = float(np.linalg.norm(dX))
-        if L < 1e-8:
-            raise ValueError(f"Нулевая длина стержня {er['Стержень']} ({u1}–{u2})")
-
-        prof_info = CATALOG_MAP.get(profiles_list[idx], CATALOG_ITEMS[0])
-        A_m2 = prof_info["A_cm2"] * 1e-4
-
-        if add_sw:
-            w_kn = (prof_info["mass"] * 9.81 / 1000.0) * L * 1.05
-            F[3 * i1 + 2] -= 0.5 * w_kn
-            F[3 * i2 + 2] -= 0.5 * w_kn
-
-        n_vec = dX / L
-        nnT = np.outer(n_vec, n_vec)
-        Ke = (E_kpa * A_m2 / L) * nnT
-
-        d1 = slice(3 * i1, 3 * i1 + 3)
-        d2 = slice(3 * i2, 3 * i2 + 3)
-        K[d1, d1] += Ke
-        K[d1, d2] -= Ke
-        K[d2, d1] -= Ke
-        K[d2, d2] += Ke
-
-        elem_geom.append((i1, i2, L, n_vec, prof_info))
-
-    K_ff = K[np.ix_(free_dofs, free_dofs)]
-    U = np.zeros(ndof)
-    U[free_dofs] = np.linalg.solve(K_ff, F[free_dofs])
-
-    forces_kn = []
-    for i1, i2, L, n_vec, prof_info in elem_geom:
-        du = U[3 * i2:3 * i2 + 3] - U[3 * i1:3 * i1 + 3]
-        eps = float(np.dot(n_vec, du)) / L
-        N_kn = E_kpa * (prof_info["A_cm2"] * 1e-4) * eps
-        forces_kn.append(N_kn)
-
-    return U, forces_kn, elem_geom
-
-with tab1:
-    st.subheader("Раскрепление поясов из плоскости фермы (табл. 31б СП 16.13330)")
-    b_col1, b_col2 = st.columns(2)
-    brace_options = {
-        "В каждом узле панели (lef,y = 1.0 · L_панели)": 1.0,
-        "Через 1 узел / через панель (lef,y = 2.0 · L_панели)": 2.0,
-        "Через 2 узла (lef,y = 3.0 · L_панели)": 3.0,
-        "Без промежуточных раскреплений (весь пролёт, 6.0 · L_панели)": 6.0,
-    }
-    with b_col1:
-        top_brace_lbl = st.selectbox("Раскрепление верхнего пояса из плоскости:", list(brace_options.keys()), index=0)
-    with b_col2:
-        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", list(brace_options.keys()), index=3)
-
-    brace_mult = {
-        "Верхний пояс": brace_options[top_brace_lbl],
-        "Нижний пояс": brace_options[bot_brace_lbl],
-        "Опорная стойка": 1.0,
-        "Стойка": 0.8,
-        "Раскос": 0.8,
-    }
-
-def optimize_truss_sections(
-    nodes_df, elems_df, loads_df,
-    target_k_dict, allowed_catalog,
-    Ry_mpa=240.0, gamma_c=1.0, unify_by_group=False,
-    add_sw=False, max_outer_iter=15
-):
-    """Итерационный подбор минимальных сечений с учётом целевых коэффициентов использования."""
-    nodes_df = pd.DataFrame(nodes_df).reset_index(drop=True)
-    elems_df = pd.DataFrame(elems_df).reset_index(drop=True)
-    loads_df = pd.DataFrame(loads_df).reset_index(drop=True)
-
-    current_profiles = elems_df["Начальный профиль"].tolist()
-    iter_log = []
-    _, init_forces_kn, init_geom = solve_truss_fem(
-        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
-    )
-    init_k_list = []
-    init_mass_list = []
-    for idx, er in elems_df.iterrows():
-        grp = str(er.get("Группа", "Раскос"))
-        prof_init = init_geom[idx][4]
-        chk_init = check_element_sp16(init_forces_kn[idx], init_geom[idx][2], grp, prof_init, Ry_mpa, gamma_c)
-        init_k_list.append(round(chk_init["k_max"], 3))
-        init_mass_list.append(prof_init["mass"] * init_geom[idx][2])
-
-    for outer_it in range(1, max_outer_iter + 1):
-        U, forces_kn, elem_geom = solve_truss_fem(
-            nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
-        )
-
-        # Подбираем оптимальный профиль для каждого стержня под текущие усилия
-        picked_profiles = []
-        for idx, er in elems_df.iterrows():
-            grp = str(er.get("Группа", "Раскос"))
-            k_target = float(target_k_dict.get(grp, 0.85))
-            N_kn = forces_kn[idx]
-            L_m = elem_geom[idx][2]
-
-            chosen = allowed_catalog[-1]["name"]
-            for cand in allowed_catalog:
-                chk = check_element_sp16(N_kn, L_m, grp, cand, Ry_mpa, gamma_c)
-                if chk["k_max"] <= k_target:
-                    chosen = cand["name"]
-                    break
-            picked_profiles.append(chosen)
-
-        # Если включена унификация по группам — берём максимальный профиль внутри каждой группы
-        if unify_by_group:
-            group_max_prof = {}
-            for idx, er in elems_df.iterrows():
-                grp = str(er.get("Группа", "Раскос"))
-                cand_info = CATALOG_MAP[picked_profiles[idx]]
-                if grp not in group_max_prof or cand_info["A_cm2"] > CATALOG_MAP[group_max_prof[grp]]["A_cm2"]:
-                    group_max_prof[grp] = picked_profiles[idx]
-            picked_profiles = [group_max_prof[str(er.get("Группа", "Раскос"))] for _, er in elems_df.iterrows()]
-
-        total_mass = sum(
-            CATALOG_MAP[picked_profiles[i]]["mass"] * elem_geom[i][2]
-            for i in range(len(elems_df))
-        )
-        changed = sum(1 for a, b in zip(current_profiles, picked_profiles) if a != b)
-        iter_log.append({
-            "Итерация": outer_it,
-            "Изменено стержней": changed,
-            "Общая масса фермы, кг": round(total_mass, 1),
-        })
-
-        current_profiles = picked_profiles
-        if changed == 0:
-            break
-
-    # Финальный контрольный расчёт со стабилизированными сечениями
-    U, forces_kn, elem_geom = solve_truss_fem(
-        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
-    )
-
-    res_rows = []
-    for idx, er in elems_df.iterrows():
-        grp = str(er.get("Группа", "Раскос"))
-        k_target = float(target_k_dict.get(grp, 1.0))
-        N_kn = forces_kn[idx]
-        i1, i2, L_m, _, prof_info = elem_geom[idx]
-        chk = check_element_sp16(N_kn, L_m, grp, prof_info, Ry_mpa, gamma_c)
-        mass_el = prof_info["mass"] * L_m
-
-        A_cm2 = prof_info["A_cm2"]
-        i_min = prof_info["i_min"]
-        mu_ef = MU_DEFAULT.get(grp, 1.0)
-        lef_cm = mu_ef * L_m * 100.0
-        sig_mpa = (abs(N_kn) * 10.0) / A_cm2 if A_cm2 > 0 else 0.0
-        N_cap = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
-
-        # 1. Подстановка в формулу прочности (п. 7.1.1, ф. (5) СП 16.13330)
-        calc_str = f"{sig_mpa:.1f} / ({Ry_mpa:.0f}·{gamma_c:.2f}) = {chk['k_str']:.3f}"
-
-        # 2. Подстановка в формулу устойчивости (п. 7.1.3, ф. (7), табл. 31 СП 16.13330)
-        if N_kn < -1e-4:
-            calc_stab = f"φ={chk['phi']:.3f}; {abs(N_kn):.1f}/({chk['phi']:.3f}·{N_cap:.1f}) = {chk['k_stab']:.3f}"
-        else:
-            calc_stab = "Растяжение (не треб.)"
-
-        # 3. Подстановка в формулу предельной гибкости (п. 10.4.1, табл. 32–33 СП 16.13330)
-        ref_t = "табл. 32" if N_kn < -1e-4 else "табл. 33"
-        calc_lam = f"({mu_ef:.1f}·{L_m*100:.0f}/{i_min:.2f}) / {chk['lam_max']:.1f} ({ref_t}) = {chk['k_lam']:.3f}"
-
-        if chk["k_max"] <= 1.0:
-            verdict = f"✅ Проходит (≤ 1,0)"
-        else:
-            verdict = "❌ Не хватает сортамента (> 1,0)"
-
-        res_rows.append({
-            "Стержень": int(er["Стержень"]),
-            "Узел 1": int(er["Узел 1"]),
-            "Узел 2": int(er["Узел 2"]),
-            "Группа": grp,
-            "Длина L, м": round(L_m, 2),
-            "Усилие N, кН": round(N_kn, 2),
-            "Исходный профиль": str(er["Начальный профиль"]),
-            "Исх. K_исп": init_k_list[idx],
-            "Подобранный профиль": prof_info["name"],
-            "A, см²": A_cm2,
-            "i_min, см": i_min,
-            "Масса, кг": round(mass_el, 1),
-            "Напряжение σ = |N|/A, МПа": round(sig_mpa, 1),
-            "Прочность: σ/(Ry·γc) ≤ 1 (п. 7.1.1, ф. (5) СП 16)": calc_str,
-            "K прочн.": round(chk["k_str"], 3),
-            "Устойчивость: |N|/(φ·A·Ry·γc) ≤ 1 (п. 7.1.3, ф. (7), табл. 31 СП 16)": calc_stab,
-            "K устойч.": round(chk["k_stab"], 3),
-            "Гибкость: λ=(μ·L)/i_min ≤ λ_пред (п. 10.4.1, табл. 32–33 СП 16)": calc_lam,
-            "K гибк.": round(chk["k_lam"], 3),
-            "Нов. K_исп": round(chk["k_max"], 3),
-            "Цель K": round(k_target, 2),
-            "Статус": verdict,
-            "_i1": i1, "_i2": i2,
-        })
-
-
-    coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
-    return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U, sum(init_mass_list)
-
 with st.sidebar:
     st.header("1. Нормы и сортамент для подбора")
     steel_grade = st.selectbox("Марка стали (СП 16.13330):", list(STEEL_RY.keys()), index=1)
     gamma_c = st.number_input("Коэф. условий работы γc:", 0.70, 1.10, 1.00, 0.05)
-
     type_filter = st.selectbox("Тип сечений для подбора:", [
-    "Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)",
-    "Трубы прямоугольные (со стенкой, ГОСТ 30245 / 8645)",
-    "Трубы круглые (со стенкой, ГОСТ 10704 / 8732)",
-    "Квадрат сплошной (ГОСТ 2591-2006)",
-    "Круг сплошной (ГОСТ 2590-2006)",
-    "Уголки парные тавром (2L)",
-    "Уголки равнополочные (ГОСТ 8509)",
-    "Двутавры (ГОСТ Р 57837 / 8239)",
-    "Швеллеры (ГОСТ 8240)",
-    "Все профили из базы",
-])
-
+        "Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)",
+        "Трубы прямоугольные (со стенкой, ГОСТ 30245 / 8645)",
+        "Трубы круглые (со стенкой, ГОСТ 10704 / 8732)",
+        "Квадрат сплошной (ГОСТ 2591-2006)",
+        "Круг сплошной (ГОСТ 2590-2006)",
+        "Уголки парные тавром (2L)",
+        "Уголки равнополочные (ГОСТ 8509)",
+        "Двутавры (ГОСТ Р 57837 / 8239)",
+        "Швеллеры (ГОСТ 8240)",
+        "Все профили из базы",
+    ])
     unify_by_group = st.checkbox("Унифицировать сечение внутри каждой группы", value=True)
     add_sw = st.checkbox("Учитывать собственный вес при пересчёте", value=True)
 
-    st.header("3. Загрузка фермы из Excel (.xlsx)")
+    st.header("2. Загрузка фермы из Excel (.xlsx)")
     up_file = st.file_uploader("Загрузить листы 'Узлы', 'Стержни', 'Нагрузки':", type=["xlsx"])
     if up_file is not None:
         try:
@@ -464,12 +222,33 @@ target_k_dict = {
 }
 
 tab1, tab2, tab3 = st.tabs([
-    "📝 Исходная геометрия и нагрузки",
+    "📝 Исходная геометрия, раскрепление и нагрузки",
     "📊 Подобранные сечения и проверки СП 16",
-    "🧊 3D-схема коэффициентов использования"
+    "📐 Плоская 2D-схема и сводка проверок"
 ])
 
 with tab1:
+    st.subheader("Раскрепление поясов из плоскости фермы (табл. 31б СП 16.13330)")
+    b_col1, b_col2 = st.columns(2)
+    brace_options = {
+        "В каждом узле панели (lef,y = 1.0 · L_панели)": 1.0,
+        "Через 1 узел / через панель (lef,y = 2.0 · L_панели)": 2.0,
+        "Через 2 узла (lef,y = 3.0 · L_панели)": 3.0,
+        "Без промежуточных раскреплений (весь пролёт, 6.0 · L_панели)": 6.0,
+    }
+    with b_col1:
+        top_brace_lbl = st.selectbox("Раскрепление верхнего пояса из плоскости:", list(brace_options.keys()), index=0)
+    with b_col2:
+        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", list(brace_options.keys()), index=3)
+
+    brace_mult = {
+        "Верхний пояс": brace_options[top_brace_lbl],
+        "Нижний пояс": brace_options[bot_brace_lbl],
+        "Опорная стойка": 1.0,
+        "Стойка": 0.8,
+        "Раскос": 0.8,
+    }
+
     c1, c2 = st.columns([1.15, 1])
     with c1:
         st.subheader("Узлы и опоры")
@@ -477,7 +256,7 @@ with tab1:
         st.subheader("Узловые нагрузки (кН)")
         loads_df = st.data_editor(st.session_state["opt_loads"], num_rows="dynamic", use_container_width=True, key="ed_oloads")
     with c2:
-        st.subheader("Стержни фермы (группы для подбора)")
+        st.subheader("Стержни фермы (группы и начальные профили)")
         elems_df = st.data_editor(
             st.session_state["opt_elems"],
             num_rows="dynamic",
@@ -495,23 +274,20 @@ with tab1:
                     required=True
                 ),
             }
-            )
-
-
+        )
 
 try:
     allowed_cat = filter_catalog_by_type(type_filter)
     Ry_val = STEEL_RY[steel_grade]
     res_df, log_df, coords, U_vec, init_mass = optimize_truss_sections(
-
-
         nodes_df, elems_df, loads_df,
         target_k_dict=target_k_dict,
         allowed_catalog=allowed_cat,
         Ry_mpa=Ry_val,
         gamma_c=gamma_c,
         unify_by_group=unify_by_group,
-        add_sw=add_sw
+        add_sw=add_sw,
+        brace_mult=brace_mult
     )
 
     with tab2:
@@ -525,8 +301,7 @@ try:
         m3.metric("Макс. вертикальный прогиб", f"{max_uz:.2f} мм")
         m4.metric("Итераций подбора", f"{len(log_df)}")
 
-
-        st.subheader("Ведомость подобранных сечений и проверок (СП 16.13330)")
+        st.subheader("Ведомость подобранных сечений и проверок (СП 16.13330.2017)")
         show_df = res_df.drop(columns=["_i1", "_i2"])
         st.dataframe(show_df, use_container_width=True, hide_index=True)
 
@@ -539,13 +314,11 @@ try:
                 Масса_группы_кг=("Масса, кг", "sum"),
                 Нов_K_исп=("Нов. K_исп", "max"),
             )
-        
             st.dataframe(grp_summary, use_container_width=True, hide_index=True)
         with c_l2:
             st.markdown("**Ход сходимости итерационного подбора**")
             st.dataframe(log_df, use_container_width=True, hide_index=True)
 
-        # Экспорт ведомости в Excel
         buf = io.BytesIO()
         with pd.ExcelWriter(buf, engine="openpyxl") as writer:
             show_df.to_excel(writer, sheet_name="Подбор сечений", index=False)
@@ -558,107 +331,100 @@ try:
             file_name="podbor_secheniy_fermy.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
-        with tab3:
-            st.subheader("Плоская 2D-схема загруженности стержней фермы (X–Z)")
-            fig2d = go.Figure()
-    
-            for _, r in res_df.iterrows():
-                p1, p2 = coords[int(r["_i1"])], coords[int(r["_i2"])]
-                st_num = int(r["Стержень"])
-                k_val = float(r["Нов. K_исп"])
-                k_t = float(r["Цель K"])
-    
-                if k_val > 1.0:
-                    col_c = "crimson"
-                elif k_val > k_t:
-                    col_c = "darkorange"
-                elif k_val >= k_t * 0.75:
-                    col_c = "seagreen"
-                else:
-                    col_c = "royalblue"
-    
-                # Линия стержня в плоскости X-Z
-                fig2d.add_trace(go.Scatter(
-                    x=[p1[0], p2[0]],
-                    y=[p1[2], p2[2]],
-                    mode="lines",
-                    line=dict(color=col_c, width=4.0),
-                    name=f"Ст.{st_num} ({r['Группа']}): K_исп = {k_val:.3f}",
-                    hoverinfo="name",
-                    showlegend=False
-                ))
-    
-                # Номер стержня на схеме
-                t_pos = 0.32 if r["Группа"] == "Раскос" else 0.50
-                tx = p1[0] + t_pos * (p2[0] - p1[0])
-                tz = p1[2] + t_pos * (p2[2] - p1[2])
-                fig2d.add_annotation(
-                    x=tx, y=tz,
-                    text=f"<b>{st_num}</b>",
-                    showarrow=False,
-                    font=dict(size=10, color=col_c),
-                    bgcolor="rgba(255, 255, 255, 0.85)",
-                    borderpad=1.5
-                )
-    
-            # Узлы и их номера
+
+    with tab3:
+        st.subheader("Плоская 2D-схема загруженности стержней фермы (X–Z)")
+        fig2d = go.Figure()
+
+        for _, r in res_df.iterrows():
+            p1, p2 = coords[int(r["_i1"])], coords[int(r["_i2"])]
+            st_num = int(r["Стержень"])
+            k_val = float(r["Нов. K_исп"])
+
+            if k_val > 1.0:
+                col_c = "crimson"
+            elif k_val > 0.90:
+                col_c = "darkorange"
+            elif k_val >= 0.70:
+                col_c = "seagreen"
+            else:
+                col_c = "royalblue"
+
             fig2d.add_trace(go.Scatter(
-                x=nodes_df["X, м"],
-                y=nodes_df["Z, м"],
-                mode="markers+text",
-                text=nodes_df["Узел"].astype(int).astype(str),
-                textposition="top center",
-                textfont=dict(size=11, color="black"),
-                marker=dict(size=7, color="black"),
-                hoverinfo="text",
+                x=[p1[0], p2[0]],
+                y=[p1[2], p2[2]],
+                mode="lines",
+                line=dict(color=col_c, width=4.0),
+                name=f"Ст.{st_num} ({r['Группа']}): K_исп = {k_val:.3f}",
+                hoverinfo="name",
                 showlegend=False
             ))
-    
-            # Обозначение опор
-            for _, n_in in nodes_df.iterrows():
-                ox, oz = float(n_in["X, м"]), float(n_in["Z, м"])
-                if bool(n_in.get("Опора X", False)) and bool(n_in.get("Опора Z", False)):
-                    fig2d.add_trace(go.Scatter(
-                        x=[ox], y=[oz - 0.14], mode="markers",
-                        marker=dict(symbol="triangle-up", size=14, color="crimson"),
-                        hoverinfo="skip", showlegend=False
-                    ))
-                elif bool(n_in.get("Опора Z", False)):
-                    fig2d.add_trace(go.Scatter(
-                        x=[ox], y=[oz - 0.14], mode="markers",
-                        marker=dict(symbol="triangle-up", size=14, color="darkorange"),
-                        hoverinfo="skip", showlegend=False
-                    ))
-    
-            fig2d.update_layout(
-                xaxis=dict(title="X, м", showgrid=True, zeroline=False),
-                yaxis=dict(title="Z, м", showgrid=True, zeroline=False, scaleanchor="x", scaleratio=1),
-                height=460,
-                margin=dict(l=20, r=20, t=20, b=20),
-                plot_bgcolor="white"
+
+            t_pos = 0.32 if r["Группа"] == "Раскос" else 0.50
+            tx = p1[0] + t_pos * (p2[0] - p1[0])
+            tz = p1[2] + t_pos * (p2[2] - p1[2])
+            fig2d.add_annotation(
+                x=tx, y=tz,
+                text=f"<b>{st_num}</b>",
+                showarrow=False,
+                font=dict(size=10, color=col_c),
+                bgcolor="rgba(255, 255, 255, 0.85)",
+                borderpad=1.5
             )
-            st.plotly_chart(fig2d, use_container_width=True, key="flat_2d_opt_tab3")
-            st.caption("Цвета стержней: 🟢 зелёный — оптимальная загрузка (75–100% от цели); 🔵 синий — запас по предельной гибкости; 🟠 оранжевый — выше цели; 🔴 красный — перегрузка (> 1.0). Цифрами показаны номера узлов (чёрным) и стержней (цветные).")
-    
-            # Таблица коэффициентов использования по проверкам и сравнение с 1.0
-            st.subheader("Сводка коэффициентов использования по проверкам и сравнение с 1,0")
-            k_check_df = pd.DataFrame({
-                "№ стержня": res_df["Стержень"].astype(int),
-                "Группа": res_df["Группа"],
-                "Подобранный профиль": res_df["Подобранный профиль"],
-                "Усилие N, кН": res_df["Усилие N, кН"],
-                "K_исп (прочность)": res_df["K прочн."],
-                "K_исп (устойчивость)": res_df["K устойч."],
-                "K_исп (гибкость)": res_df["K гибк."],
-                "Наибольший K_исп": res_df["Макс. K_исп"] if "Макс. K_исп" in res_df.columns else res_df["Нов. K_исп"],
-                "Запас до 1,0 (1 - K_макс)": (1.0 - (res_df["Макс. K_исп"] if "Макс. K_исп" in res_df.columns else res_df["Нов. K_исп"])).round(3),
-                "Сравнение с 1,0": (res_df["Макс. K_исп"] if "Макс. K_исп" in res_df.columns else res_df["Нов. K_исп"]).apply(
-                    lambda k: f"✅ {k:.3f} ≤ 1,0 (проходит)" if k <= 1.0 else f"❌ {k:.3f} > 1,0 (не проходит)"
-                ),
-            })
-            st.dataframe(k_check_df, use_container_width=True, hide_index=True)
+
+        fig2d.add_trace(go.Scatter(
+            x=nodes_df["X, м"],
+            y=nodes_df["Z, м"],
+            mode="markers+text",
+            text=nodes_df["Узел"].astype(int).astype(str),
+            textposition="top center",
+            textfont=dict(size=11, color="black"),
+            marker=dict(size=7, color="black"),
+            hoverinfo="text",
+            showlegend=False
+        ))
+
+        for _, n_in in nodes_df.iterrows():
+            ox, oz = float(n_in["X, м"]), float(n_in["Z, м"])
+            if bool(n_in.get("Опора X", False)) and bool(n_in.get("Опора Z", False)):
+                fig2d.add_trace(go.Scatter(
+                    x=[ox], y=[oz - 0.14], mode="markers",
+                    marker=dict(symbol="triangle-up", size=14, color="crimson"),
+                    hoverinfo="skip", showlegend=False
+                ))
+            elif bool(n_in.get("Опора Z", False)):
+                fig2d.add_trace(go.Scatter(
+                    x=[ox], y=[oz - 0.14], mode="markers",
+                    marker=dict(symbol="triangle-up", size=14, color="darkorange"),
+                    hoverinfo="skip", showlegend=False
+                ))
+
+        fig2d.update_layout(
+            xaxis=dict(title="X, м", showgrid=True, zeroline=False),
+            yaxis=dict(title="Z, м", showgrid=True, zeroline=False, scaleanchor="x", scaleratio=1),
+            height=460,
+            margin=dict(l=20, r=20, t=20, b=20),
+            plot_bgcolor="white"
+        )
+        st.plotly_chart(fig2d, use_container_width=True, key="flat_2d_opt_tab3")
+        st.caption("Цвета стержней: 🟢 зелёный — высокая загрузка (0.70–0.90); 🔵 синий — запас по гибкости/устойчивости (< 0.70); 🟠 оранжевый — предельная загрузка (0.90–1.00); 🔴 красный — перегрузка (> 1.0).")
+
+        st.subheader("Сводка коэффициентов использования по проверкам и сравнение с 1,0")
+        k_check_df = pd.DataFrame({
+            "№ стержня": res_df["Стержень"].astype(int),
+            "Группа": res_df["Группа"],
+            "Подобранный профиль": res_df["Подобранный профиль"],
+            "Усилие N, кН": res_df["Усилие N, кН"],
+            "K_исп (прочность)": res_df["K прочн."],
+            "K_исп (устойчивость)": res_df["K устойч."],
+            "K_исп (гибкость)": res_df["K гибк."],
+            "Наибольший K_исп": res_df["Нов. K_исп"],
+            "Запас до 1,0 (1 - K_макс)": (1.0 - res_df["Нов. K_исп"]).round(3),
+            "Сравнение с 1,0": res_df["Нов. K_исп"].apply(
+                lambda k: f"✅ {k:.3f} ≤ 1,0 (проходит)" if k <= 1.0 else f"❌ {k:.3f} > 1,0 (не проходит)"
+            ),
+        })
+        st.dataframe(k_check_df, use_container_width=True, hide_index=True)
+
 except Exception as exc:
     st.error(f"Ошибка расчёта: {exc}")
-
-    
-                        
