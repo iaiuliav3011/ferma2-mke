@@ -84,12 +84,17 @@ def filter_catalog_by_type(type_filter):
     ]
 
     if "Трубы квадратные (со стенкой" in type_filter:
+        round_marks = ("кр.", "кр ", "круг", "ø", "10704", "8732", "3262", "32931")
         res = [
             it for it in all_pipes
-            if ("кв" in it["name"].lower() or "8639" in it["name"])
-            or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) < 0.1)
+            if not any(rm in it["name"].lower() for rm in round_marks)
+            and (
+                any(sq in it["name"].lower() for sq in ("кв.", "кв ", "квадрат", "8639"))
+                or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) < 0.1)
+            )
         ]
         return res if res else all_pipes
+
 
     if "Трубы прямоугольные (со стенкой" in type_filter:
         res = [
