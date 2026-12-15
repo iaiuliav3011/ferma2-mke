@@ -70,7 +70,7 @@ CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
 def filter_catalog_by_type(type_filter):
-    """Разделяет полые трубы со стенкой, сплошной прокат и фасонные профили."""
+    """Разделяет полые трубы со стенкой, сплошной прокат и фасонные профили (с учётом сокращений ГОСТ)."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
 
@@ -78,38 +78,53 @@ def filter_catalog_by_type(type_filter):
     no_solid = [it for it in CATALOG_ITEMS if not is_solid(it["name"])]
 
     if "Трубы квадратные (со стенкой" in type_filter:
-        res = [it for it in no_solid if "квадрат" in it["name"].lower() or "8639" in it["name"]]
+        res = [
+            it for it in no_solid
+            if any(w in it["name"].lower() for w in ("квадрат", "кв.", "кв ", "8639"))
+        ]
         return res if res else no_solid
 
     if "Трубы прямоугольные (со стенкой" in type_filter:
-        res = [it for it in no_solid if "прямоугол" in it["name"].lower() or "8645" in it["name"]]
+        res = [
+            it for it in no_solid
+            if any(w in it["name"].lower() for w in ("прямоугол", "прям.", "прям ", "8645"))
+        ]
         return res if res else no_solid
 
     if "Трубы круглые (со стенкой" in type_filter:
         res = [
             it for it in no_solid
-            if ("труба" in it["name"].lower() or "10704" in it["name"] or "8732" in it["name"] or "круг" in it["name"].lower())
-            and "квадрат" not in it["name"].lower()
-            and "прямоугол" not in it["name"].lower()
+            if "труба" in it["name"].lower()
+            and not any(w in it["name"].lower() for w in ("квадрат", "кв.", "кв ", "прямоугол", "прям.", "прям ", "8639", "8645"))
         ]
         return res if res else no_solid
 
     if "Квадрат сплошной" in type_filter:
-        res = [it for it in CATALOG_ITEMS if "2591" in it["name"] or ("квадрат" in it["name"].lower() and "труба" not in it["name"].lower())]
+        res = [
+            it for it in CATALOG_ITEMS
+            if "2591" in it["name"] or (("квадрат" in it["name"].lower() or "кв." in it["name"].lower()) and "труба" not in it["name"].lower())
+        ]
         return res if res else CATALOG_ITEMS
 
     if "Круг сплошной" in type_filter:
-        res = [it for it in CATALOG_ITEMS if "2590" in it["name"] or ("круг" in it["name"].lower() and "труба" not in it["name"].lower())]
+        res = [
+            it for it in CATALOG_ITEMS
+            if "2590" in it["name"] or (("круг" in it["name"].lower() or "кр." in it["name"].lower()) and "труба" not in it["name"].lower())
+        ]
         return res if res else CATALOG_ITEMS
 
     kw_map = {
-        "Уголки парные тавром (2L)": "2L",
-        "Уголки равнополочные (ГОСТ 8509)": "L ",
-        "Двутавры (ГОСТ Р 57837 / 8239)": "двутавр",
-        "Швеллеры (ГОСТ 8240)": "швеллер",
+        "Уголки парные тавром (2L)": ("2l", "спарен"),
+        "Уголки равнополочные (ГОСТ 8509)": ("l ", "уголок", "8509"),
+        "Двутавры (ГОСТ Р 57837 / 8239)": ("двутавр", "57837", "8239", "26020"),
+        "Швеллеры (ГОСТ 8240)": ("швеллер", "8240"),
     }
-    kw = kw_map.get(type_filter, "").lower()
-    res = [it for it in no_solid if kw in it["name"].lower()]
+    kws = kw_map.get(type_filter, ())
+    res = [
+        it for it in no_solid
+        if any(w in it["name"].lower() for w in kws)
+        and not ("Уголки равнополочные" in type_filter and it["name"].lower().startswith("2l"))
+    ]
     return res if res else no_solid
 
 def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0):
