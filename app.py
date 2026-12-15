@@ -555,43 +555,104 @@ try:
             file_name="podbor_secheniy_fermy.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         )
-
-    with tab3:
-        st.subheader("3D-визуализация загруженности элементов (по коэффициенту использования K_исп)")
-        fig3d = go.Figure()
-        for _, r in res_df.iterrows():
-            p1, p2 = coords[int(r["_i1"])], coords[int(r["_i2"])]
-            k_val = r["Нов. K_исп"]
-            k_t = r["Цель K"]
-            if k_val > 1.0:
-                col_c = "crimson"
-            elif k_val > k_t:
-                col_c = "darkorange"
-            elif k_val >= k_t * 0.75:
-                col_c = "seagreen"
-            else:
-                col_c = "royalblue"
-
-            fig3d.add_trace(go.Scatter3d(
-                x=[p1[0], p2[0]], y=[p1[1], p2[1]], z=[p1[2], p2[2]],
-                mode="lines+markers",
-                line=dict(color=col_c, width=7),
-                marker=dict(size=4, color=col_c),
-                hovertext=(
-                    f"Стержень {r['Стержень']} ({r['Группа']})<br>"
-                    f"Профиль: {r['Подобранный профиль']}<br>"
-                    f"N = {r['Усилие N, кН']} кН | K_исп = {k_val} (цель ≤ {k_t})"
-                ),
+        with tab3:
+            st.subheader("Плоская 2D-схема загруженности стержней фермы (X–Z)")
+            fig2d = go.Figure()
+    
+            for _, r in res_df.iterrows():
+                p1, p2 = coords[int(r["_i1"])], coords[int(r["_i2"])]
+                st_num = int(r["Стержень"])
+                k_val = float(r["Нов. K_исп"])
+                k_t = float(r["Цель K"])
+    
+                if k_val > 1.0:
+                    col_c = "crimson"
+                elif k_val > k_t:
+                    col_c = "darkorange"
+                elif k_val >= k_t * 0.75:
+                    col_c = "seagreen"
+                else:
+                    col_c = "royalblue"
+    
+                # Линия стержня в плоскости X-Z
+                fig2d.add_trace(go.Scatter(
+                    x=[p1[0], p2[0]],
+                    y=[p1[2], p2[2]],
+                    mode="lines",
+                    line=dict(color=col_c, width=4.0),
+                    name=f"Ст.{st_num} ({r['Группа']}): K_исп = {k_val:.3f}",
+                    hoverinfo="name",
+                    showlegend=False
+                ))
+    
+                # Номер стержня на схеме
+                t_pos = 0.32 if r["Группа"] == "Раскос" else 0.50
+                tx = p1[0] + t_pos * (p2[0] - p1[0])
+                tz = p1[2] + t_pos * (p2[2] - p1[2])
+                fig2d.add_annotation(
+                    x=tx, y=tz,
+                    text=f"<b>{st_num}</b>",
+                    showarrow=False,
+                    font=dict(size=10, color=col_c),
+                    bgcolor="rgba(255, 255, 255, 0.85)",
+                    borderpad=1.5
+                )
+    
+            # Узлы и их номера
+            fig2d.add_trace(go.Scatter(
+                x=nodes_df["X, м"],
+                y=nodes_df["Z, м"],
+                mode="markers+text",
+                text=nodes_df["Узел"].astype(int).astype(str),
+                textposition="top center",
+                textfont=dict(size=11, color="black"),
+                marker=dict(size=7, color="black"),
+                hoverinfo="text",
                 showlegend=False
             ))
-
-        fig3d.update_layout(
-            scene=dict(xaxis_title="X, м", yaxis_title="Y, м", zaxis_title="Z, м", aspectmode="data"),
-            height=560, margin=dict(l=0, r=0, t=30, b=0)
-        )
-        st.plotly_chart(fig3d, use_container_width=True)
-        st.caption("Цвета элементов: 🟢 зелёный — оптимальная загрузка (75–100% от цели); 🔵 синий — запас по предельной гибкости; 🟠 оранжевый — выше цели; 🔴 красный — перегрузка (> 1.0).")
-
-except Exception as exc:
-    st.error(f"Ошибка расчёта: {exc}")
-
+    
+            # Обозначение опор
+            for _, n_in in nodes_df.iterrows():
+                ox, oz = float(n_in["X, м"]), float(n_in["Z, м"])
+                if bool(n_in.get("Опора X", False)) and bool(n_in.get("Опора Z", False)):
+                    fig2d.add_trace(go.Scatter(
+                        x=[ox], y=[oz - 0.14], mode="markers",
+                        marker=dict(symbol="triangle-up", size=14, color="crimson"),
+                        hoverinfo="skip", showlegend=False
+                    ))
+                elif bool(n_in.get("Опора Z", False)):
+                    fig2d.add_trace(go.Scatter(
+                        x=[ox], y=[oz - 0.14], mode="markers",
+                        marker=dict(symbol="triangle-up", size=14, color="darkorange"),
+                        hoverinfo="skip", showlegend=False
+                    ))
+    
+            fig2d.update_layout(
+                xaxis=dict(title="X, м", showgrid=True, zeroline=False),
+                yaxis=dict(title="Z, м", showgrid=True, zeroline=False, scaleanchor="x", scaleratio=1),
+                height=460,
+                margin=dict(l=20, r=20, t=20, b=20),
+                plot_bgcolor="white"
+            )
+            st.plotly_chart(fig2d, use_container_width=True, key="flat_2d_opt_tab3")
+            st.caption("Цвета стержней: 🟢 зелёный — оптимальная загрузка (75–100% от цели); 🔵 синий — запас по предельной гибкости; 🟠 оранжевый — выше цели; 🔴 красный — перегрузка (> 1.0). Цифрами показаны номера узлов (чёрным) и стержней (цветные).")
+    
+            # Таблица коэффициентов использования по проверкам и сравнение с 1.0
+            st.subheader("Сводка коэффициентов использования по проверкам и сравнение с 1,0")
+            k_check_df = pd.DataFrame({
+                "№ стержня": res_df["Стержень"].astype(int),
+                "Группа": res_df["Группа"],
+                "Подобранный профиль": res_df["Подобранный профиль"],
+                "Усилие N, кН": res_df["Усилие N, кН"],
+                "K_исп (прочность)": res_df["K прочн."],
+                "K_исп (устойчивость)": res_df["K устойч."],
+                "K_исп (гибкость)": res_df["K гибк."],
+                "Наибольший K_исп": res_df["Макс. K_исп"] if "Макс. K_исп" in res_df.columns else res_df["Нов. K_исп"],
+                "Запас до 1,0 (1 - K_макс)": (1.0 - (res_df["Макс. K_исп"] if "Макс. K_исп" in res_df.columns else res_df["Нов. K_исп"])).round(3),
+                "Сравнение с 1,0": (res_df["Макс. K_исп"] if "Макс. K_исп" in res_df.columns else res_df["Нов. K_исп"]).apply(
+                    lambda k: f"✅ {k:.3f} ≤ 1,0 (проходит)" if k <= 1.0 else f"❌ {k:.3f} > 1,0 (не проходит)"
+                ),
+            })
+            st.dataframe(k_check_df, use_container_width=True, hide_index=True)
+    
+                        
