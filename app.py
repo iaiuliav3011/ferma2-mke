@@ -494,26 +494,67 @@ tab1, tab2, tab3 = st.tabs([
 ])
 
 with tab1:
-    st.subheader("Раскрепление поясов из плоскости фермы (табл. 31б СП 16.13330)")
+        st.subheader("Раскрепление поясов из плоскости фермы (табл. 31б СП 16.13330)")
     b_col1, b_col2 = st.columns(2)
     brace_options = {
         "В каждом узле панели (lef,y = 1.0 · L_панели)": 1.0,
         "Через 1 узел / через панель (lef,y = 2.0 · L_панели)": 2.0,
         "Через 2 узла (lef,y = 3.0 · L_панели)": 3.0,
         "Без промежуточных раскреплений (весь пролёт, 6.0 · L_панели)": 6.0,
+        "Ввести самостоятельно (lef,y, м)": None,
     }
+    opt_keys = list(brace_options.keys())
+
     with b_col1:
-        top_brace_lbl = st.selectbox("Раскрепление верхнего пояса из плоскости:", list(brace_options.keys()), index=0)
+        top_brace_lbl = st.selectbox("Раскрепление верхнего пояса из плоскости:", opt_keys, index=0)
+        top_custom_m = (
+            st.number_input("Расчётная длина верхнего пояса lef,y, м:", 0.5, 60.0, 3.0, 0.5)
+            if brace_options[top_brace_lbl] is None
+            else None
+        )
     with b_col2:
-        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", list(brace_options.keys()), index=3)
+        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", opt_keys, index=3)
+        bot_custom_m = (
+            st.number_input("Расчётная длина нижнего пояса lef,y, м:", 0.5, 60.0, 6.0, 0.5)
+            if brace_options[bot_brace_lbl] is None
+            else None
+        )
+
+    def _avg_chord_len(df_src, grp_name, fallback_m=3.0):
+        sub = df_src[df_src["Группа"] == grp_name] if "Группа" in df_src.columns else pd.DataFrame()
+        if sub.empty:
+            return fallback_m
+        nd = st.session_state["opt_nodes"].set_index("Узел")
+        lens = []
+        for _, er in sub.iterrows():
+            u1, u2 = er.get("Узел 1"), er.get("Узел 2")
+            if u1 in nd.index and u2 in nd.index:
+                p1 = nd.loc[u1, ["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
+                p2 = nd.loc[u2, ["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
+                d = float(np.linalg.norm(p2 - p1))
+                if d > 1e-4:
+                    lens.append(d)
+        return float(np.mean(lens)) if lens else fallback_m
+
+    top_mu_y = (
+        top_custom_m / _avg_chord_len(st.session_state["opt_elems"], "Верхний пояс")
+        if top_custom_m is not None
+        else brace_options[top_brace_lbl]
+    )
+    bot_mu_y = (
+        bot_custom_m / _avg_chord_len(st.session_state["opt_elems"], "Нижний пояс")
+        if bot_custom_m is not None
+        else brace_options[bot_brace_lbl]
+    )
 
     brace_mult = {
-        "Верхний пояс": brace_options[top_brace_lbl],
-        "Нижний пояс": brace_options[bot_brace_lbl],
+        "Верхний пояс": top_mu_y,
+        "Нижний пояс": bot_mu_y,
         "Опорная стойка": 1.0,
         "Стойка": 0.8,
         "Раскос": 0.8,
     }
+
 
     c1, c2 = st.columns([1.15, 1])
     with c1:
