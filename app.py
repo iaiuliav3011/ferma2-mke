@@ -69,7 +69,7 @@ def build_catalog_list():
 CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
-ddef filter_catalog_by_type(type_filter):
+def filter_catalog_by_type(type_filter):
     """Разделяет полые трубы со стенкой по геометрии сечения (b x h) и фасонный прокат."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
