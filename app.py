@@ -398,7 +398,7 @@ def optimize_truss_sections(
             verdict = "❌ Не хватает сортамента (> 1,0)"
 
         res_rows.append({
-            "№ ст.": int(er["Стержень"]),
+            "Стержень": int(er["Стержень"]),
             "Узел 1": int(er["Узел 1"]),
             "Узел 2": int(er["Узел 2"]),
             "Группа": grp,
