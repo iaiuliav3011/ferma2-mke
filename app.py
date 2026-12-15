@@ -404,14 +404,7 @@ def optimize_truss_sections(
     return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U, sum(init_mass_list)
 
 with st.sidebar:
-    st.header("1. Целевые коэффициенты использования K_исп")
-    st.caption("Программа подберёт минимальный профиль так, чтобы K_исп не превышал заданное значение:")
-    k_bot = st.slider("Нижний пояс (K_исп ≤):", 0.30, 1.00, 0.85, 0.05)
-    k_top = st.slider("Верхний пояс (K_исп ≤):", 0.30, 1.00, 0.85, 0.05)
-    k_sup = st.slider("Опорные стойки (K_исп ≤):", 0.30, 1.00, 0.80, 0.05)
-    k_str = st.slider("Промежуточные стойки (K_исп ≤):", 0.30, 1.00, 0.80, 0.05)
-    k_diag = st.slider("Раскосы (K_исп ≤):", 0.30, 1.00, 0.80, 0.05)
-    st.header("2. Нормы и сортамент для подбора")
+    st.header("1. Нормы и сортамент для подбора")
     steel_grade = st.selectbox("Марка стали (СП 16.13330):", list(STEEL_RY.keys()), index=1)
     gamma_c = st.number_input("Коэф. условий работы γc:", 0.70, 1.10, 1.00, 0.05)
 
@@ -453,11 +446,11 @@ if "opt_nodes" not in st.session_state:
     st.session_state["opt_loads"] = ld
 
 target_k_dict = {
-    "Нижний пояс": k_bot,
-    "Верхний пояс": k_top,
-    "Опорная стойка": k_sup,
-    "Стойка": k_str,
-    "Раскос": k_diag,
+    "Нижний пояс": 1.0,
+    "Верхний пояс": 1.0,
+    "Опорная стойка": 1.0,
+    "Стойка": 1.0,
+    "Раскос": 1.0,
 }
 
 tab1, tab2, tab3 = st.tabs([
