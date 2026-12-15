@@ -363,24 +363,42 @@ def optimize_truss_sections(
         nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
     )
 
-    res_rows = []
+    r    res_rows = []
     for idx, er in elems_df.iterrows():
         grp = str(er.get("Группа", "Раскос"))
-        k_target = float(target_k_dict.get(grp, 0.85))
+        k_target = float(target_k_dict.get(grp, 1.0))
         N_kn = forces_kn[idx]
         i1, i2, L_m, _, prof_info = elem_geom[idx]
         chk = check_element_sp16(N_kn, L_m, grp, prof_info, Ry_mpa, gamma_c)
         mass_el = prof_info["mass"] * L_m
 
-        if chk["k_max"] <= k_target:
-            verdict = f"✅ Подобран (≤ {k_target:.2f})"
-        elif chk["k_max"] <= 1.0:
-            verdict = f"⚠️ Выше цели ({chk['k_max']:.2f} > {k_target:.2f})"
+        A_cm2 = prof_info["A_cm2"]
+        i_min = prof_info["i_min"]
+        mu_ef = MU_DEFAULT.get(grp, 1.0)
+        lef_cm = mu_ef * L_m * 100.0
+        sig_mpa = (abs(N_kn) * 10.0) / A_cm2 if A_cm2 > 0 else 0.0
+        N_cap = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
+
+        # 1. Подстановка в формулу прочности (п. 7.1.1, ф. (5) СП 16.13330)
+        calc_str = f"{sig_mpa:.1f} / ({Ry_mpa:.0f}·{gamma_c:.2f}) = {chk['k_str']:.3f}"
+
+        # 2. Подстановка в формулу устойчивости (п. 7.1.3, ф. (7), табл. 31 СП 16.13330)
+        if N_kn < -1e-4:
+            calc_stab = f"φ={chk['phi']:.3f}; {abs(N_kn):.1f}/({chk['phi']:.3f}·{N_cap:.1f}) = {chk['k_stab']:.3f}"
         else:
-            verdict = "❌ Не хватает сортамента"
+            calc_stab = "Растяжение (не треб.)"
+
+        # 3. Подстановка в формулу предельной гибкости (п. 10.4.1, табл. 32–33 СП 16.13330)
+        ref_t = "табл. 32" if N_kn < -1e-4 else "табл. 33"
+        calc_lam = f"({mu_ef:.1f}·{L_m*100:.0f}/{i_min:.2f}) / {chk['lam_max']:.1f} ({ref_t}) = {chk['k_lam']:.3f}"
+
+        if chk["k_max"] <= 1.0:
+            verdict = f"✅ Проходит (≤ 1,0)"
+        else:
+            verdict = "❌ Не хватает сортамента (> 1,0)"
 
         res_rows.append({
-            "Стержень": int(er["Стержень"]),
+            "№ ст.": int(er["Стержень"]),
             "Узел 1": int(er["Узел 1"]),
             "Узел 2": int(er["Узел 2"]),
             "Группа": grp,
@@ -389,16 +407,22 @@ def optimize_truss_sections(
             "Исходный профиль": str(er["Начальный профиль"]),
             "Исх. K_исп": init_k_list[idx],
             "Подобранный профиль": prof_info["name"],
+            "A, см²": A_cm2,
+            "i_min, см": i_min,
+            "Масса, кг": round(mass_el, 1),
+            "Напряжение σ = |N|/A, МПа": round(sig_mpa, 1),
+            "Прочность: σ/(Ry·γc) ≤ 1 (п. 7.1.1, ф. (5) СП 16)": calc_str,
+            "K прочн.": round(chk["k_str"], 3),
+            "Устойчивость: |N|/(φ·A·Ry·γc) ≤ 1 (п. 7.1.3, ф. (7), табл. 31 СП 16)": calc_stab,
+            "K устойч.": round(chk["k_stab"], 3),
+            "Гибкость: λ=(μ·L)/i_min ≤ λ_пред (п. 10.4.1, табл. 32–33 СП 16)": calc_lam,
+            "K гибк.": round(chk["k_lam"], 3),
             "Нов. K_исп": round(chk["k_max"], 3),
             "Цель K": round(k_target, 2),
-            "A, см²": prof_info["A_cm2"],
-            "Масса, кг": round(mass_el, 1),
-            "K прочн.": round(chk["k_str"], 3),
-            "K устойч.": round(chk["k_stab"], 3),
-            "K гибк.": round(chk["k_lam"], 3),
             "Статус": verdict,
             "_i1": i1, "_i2": i2,
         })
+
 
     coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
     return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U, sum(init_mass_list)
