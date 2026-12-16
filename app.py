@@ -664,7 +664,7 @@ def select_truss_set(wrapped_profiles, checks):
 
 passing_top = [p for p in ordered if checks["top_chord"](p)]
 passing_bot = [p for p in ordered if checks["bot_chord"](p)]
-    if not passing_top or not passing_bot:
+if not passing_top or not passing_bot:
         return None
 
     best_set = None
