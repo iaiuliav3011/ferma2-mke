@@ -710,10 +710,6 @@ def select_truss_set(wrapped_profiles, checks):
     return best_set
 
 
-
-    return best_set
-
-
 def optimize_truss_sections(
     nodes_df,
     elems_df,
