@@ -56,17 +56,16 @@ def resolve_profile_geometry(name, raw_vals=None):
     if len(nums) >= 2 and nums[0] > 0 and nums[-1] > 0:
         A_cm2 = nums[0]
         i_min = nums[-1]
-        b_mm = nums[1] if len(nums) >= 3 else 100.0
-        h_mm = nums[2] if len(nums) >= 4 else b_mm
-        t_mm = (
-            float(triplet.group(3).replace(",", "."))
-            if triplet
-            else max(2.0, (A_cm2 * 100.0) / max(1.0, 2.0 * (b_mm + h_mm)))
-        )
         if triplet:
             h_mm = float(triplet.group(1).replace(",", "."))
             b_mm = float(triplet.group(2).replace(",", "."))
+            t_mm = float(triplet.group(3).replace(",", "."))
+        else:
+            b_mm = nums[1] if len(nums) >= 3 else 100.0
+            h_mm = nums[2] if len(nums) >= 4 else b_mm
+            t_mm = max(2.0, (A_cm2 * 100.0) / max(1.0, 2.0 * (b_mm + h_mm)))
         return A_cm2, i_min, b_mm, h_mm, t_mm
+
 
     if triplet:
         h_mm = float(triplet.group(1).replace(",", "."))
