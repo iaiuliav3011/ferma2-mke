@@ -257,6 +257,7 @@ def get_default_truss():
         {"Загружение": "L1", "Узел": 1, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -98.0},
         {"Загружение": "L2", "Узел": 1, "Fx, кН": -49.0, "Fy, кН": 0.0, "Fz, кН": 0.0},
     ]
+
     return pd.DataFrame(nodes), pd.DataFrame(elems), pd.DataFrame(loads)
 
 import numpy as np
@@ -420,6 +421,16 @@ def check_element_sp16(
     base_mu = 0.8 if group in ("Раскос", "Стойка") else mux_chord
     mu_x = base_mu
     mu_y = brace_mult.get(group, base_mu) if brace_mult else base_mu
+    if group == "Раскос":
+        mu_x = 1.6
+        mu_y = 2.0
+    elif group == "Стойка":
+        mu_x = 0.8
+        mu_y = brace_mult.get(group, 0.8) if brace_mult else 0.8
+    else:
+        mu_x = mux_chord
+        mu_y = brace_mult.get(group, mux_chord) if brace_mult else mux_chord
+
 
     lefx_cm = mu_x * L_m * 100.0
     lefy_cm = mu_y * L_m * 100.0
