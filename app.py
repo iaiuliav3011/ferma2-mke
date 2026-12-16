@@ -662,13 +662,14 @@ def select_truss_set(wrapped_profiles, checks):
     lengths = checks["total_length"]
     ordered = sorted(wrapped_profiles, key=lambda p: (p.A, p.b, p.t))
 
-passing_top = [p for p in ordered if checks["top_chord"](p)]
-passing_bot = [p for p in ordered if checks["bot_chord"](p)]
-if not passing_top or not passing_bot:
+    passing_top = [p for p in ordered if checks["top_chord"](p)]
+    passing_bot = [p for p in ordered if checks["bot_chord"](p)]
+    if not passing_top or not passing_bot:
         return None
 
     best_set = None
     best_mass = None
+
 
         for top_p in passing_top:
         bot_candidates = [p for p in passing_bot if p.b <= top_p.b + 1e-6]
