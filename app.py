@@ -662,53 +662,50 @@ def select_truss_set(wrapped_profiles, checks):
     lengths = checks["total_length"]
     ordered = sorted(wrapped_profiles, key=lambda p: (p.A, p.b, p.t))
 
-    passing_top = [p for p in ordered if checks["top_chord"](p)]
-    passing_bot = [p for p in ordered if checks["bot_chord"](p)]
+passing_top = [p for p in ordered if checks["top_chord"](p)]
+passing_bot = [p for p in ordered if checks["bot_chord"](p)]
     if not passing_top or not passing_bot:
         return None
 
     best_set = None
     best_mass = None
 
-    for top_p in passing_top:
+        for top_p in passing_top:
         bot_candidates = [p for p in passing_bot if p.b <= top_p.b + 1e-6]
-        if not bot_candidates:
-            continue
-        bot_p = bot_candidates[0]
+        for bot_p in bot_candidates:
+            max_brace_b = min(top_p.b, bot_p.b)
+            brace_pool = [
+                p for p in ordered
+                if p.b < max_brace_b - 1e-6 and p.raw["name"] != top_p.raw["name"]
+            ]
+            if not brace_pool:
+                continue
 
-        max_brace_b = min(top_p.b, bot_p.b)
-        brace_pool = [
-            p for p in ordered
-            if p.b < max_brace_b - 1e-6 and p.raw["name"] != top_p.raw["name"]
-        ]
-        if not brace_pool:
-            continue
+            sup_p = next((p for p in brace_pool if checks["support_post"](p)), None)
+            diag_end_p = next((p for p in brace_pool if checks["diag_end"](p)), None)
+            diag_mid_p = next((p for p in brace_pool if checks["diag_mid"](p)), None)
+            post_p = next((p for p in brace_pool if checks["post"](p)), None)
+            if None in (sup_p, diag_end_p, diag_mid_p, post_p):
+                continue
 
-        sup_p = next((p for p in brace_pool if checks["support_post"](p)), None)
-        diag_end_p = next((p for p in brace_pool if checks["diag_end"](p)), None)
-        diag_mid_p = next((p for p in brace_pool if checks["diag_mid"](p)), None)
-        post_p = next((p for p in brace_pool if checks["post"](p)), None)
-        if None in (sup_p, diag_end_p, diag_mid_p, post_p):
-            continue
-
-        mass_score = (
-            top_p.A * lengths["top_chord"]
-            + bot_p.A * lengths["bot_chord"]
-            + sup_p.A * lengths["support_post"]
-            + diag_end_p.A * lengths["diag_end"]
-            + diag_mid_p.A * lengths["diag_mid"]
-            + post_p.A * lengths["post"]
-        )
-        if best_mass is None or mass_score < best_mass:
-            best_mass = mass_score
-            best_set = {
-                "top_chord": top_p,
-                "bot_chord": bot_p,
-                "support_post": sup_p,
-                "diag_end": diag_end_p,
-                "diag_mid": diag_mid_p,
-                "post": post_p,
-            }
+            mass_score = (
+                top_p.A * lengths["top_chord"]
+                + bot_p.A * lengths["bot_chord"]
+                + sup_p.A * lengths["support_post"]
+                + diag_end_p.A * lengths["diag_end"]
+                + diag_mid_p.A * lengths["diag_mid"]
+                + post_p.A * lengths["post"]
+            )
+            if best_mass is None or mass_score < best_mass:
+                best_mass = mass_score
+                best_set = {
+                    "top_chord": top_p,
+                    "bot_chord": bot_p,
+                    "support_post": sup_p,
+                    "diag_end": diag_end_p,
+                    "diag_mid": diag_mid_p,
+                    "post": post_p,
+                }
 
     return best_set
 
