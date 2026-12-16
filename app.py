@@ -658,8 +658,7 @@ import pandas as pd
 
 
 def select_truss_set(wrapped_profiles, checks):
-    """Быстро подбирает согласованный по ширине граней комплект (решётка строго уже обоих поясов)."""
-    lengths = checks["total_length"]
+    """Сначала берёт минимальные пояса (K_исп ближе к 1.0), затем подбирает под них более узкую решётку."""
     ordered = sorted(wrapped_profiles, key=lambda p: (p.A, p.b, p.t))
 
     passing_top = [p for p in ordered if checks["top_chord"](p)]
@@ -671,9 +670,6 @@ def select_truss_set(wrapped_profiles, checks):
 
     if not (passing_top and passing_bot and passing_sup and passing_de and passing_dm and passing_post):
         return None
-
-    best_set = None
-    best_mass = None
 
     for top_p in passing_top:
         for bot_p in passing_bot:
@@ -700,26 +696,16 @@ def select_truss_set(wrapped_profiles, checks):
             if None in (sup_p, diag_end_p, diag_mid_p, post_p):
                 continue
 
-            mass_score = (
-                top_p.A * lengths["top_chord"]
-                + bot_p.A * lengths["bot_chord"]
-                + sup_p.A * lengths["support_post"]
-                + diag_end_p.A * lengths["diag_end"]
-                + diag_mid_p.A * lengths["diag_mid"]
-                + post_p.A * lengths["post"]
-            )
-            if best_mass is None or mass_score < best_mass:
-                best_mass = mass_score
-                best_set = {
-                    "top_chord": top_p,
-                    "bot_chord": bot_p,
-                    "support_post": sup_p,
-                    "diag_end": diag_end_p,
-                    "diag_mid": diag_mid_p,
-                    "post": post_p,
-                }
+            return {
+                "top_chord": top_p,
+                "bot_chord": bot_p,
+                "support_post": sup_p,
+                "diag_end": diag_end_p,
+                "diag_mid": diag_mid_p,
+                "post": post_p,
+            }
 
-    return best_set
+    return None
 
 
 def optimize_truss_sections(
