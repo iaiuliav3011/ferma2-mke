@@ -1,23 +1,17 @@
-import io
 import math
-import numpy as np
+import re
 import pandas as pd
-import plotly.graph_objects as go
-import streamlit as st
 from sortament_db import get_full_sortament
-
-st.set_page_config(page_title="Итерационный подбор сечений фермы (СП 16.13330)", layout="wide")
-st.title("Автоматический подбор сечений элементов фермы по СП 16.13330")
 
 SORTAMENT = get_full_sortament()
 
-STEEL_RY = {
-    "С235": 230.0,
-    "С245": 240.0,
-    "С255": 245.0,
-    "С345": 320.0,
-    "С355": 345.0,
-    "С390": 380.0,
+STEEL_PROPS = {
+    "С235": {"Ry": 230.0, "Ru": 360.0},
+    "С245": {"Ry": 240.0, "Ru": 370.0},
+    "С255": {"Ry": 245.0, "Ru": 380.0},
+    "С345": {"Ry": 320.0, "Ru": 470.0},
+    "С355": {"Ry": 345.0, "Ru": 470.0},
+    "С390": {"Ry": 380.0, "Ru": 540.0},
 }
 
 MU_DEFAULT = {
@@ -28,8 +22,66 @@ MU_DEFAULT = {
     "Раскос": 0.8,
 }
 
+
+def resolve_profile_geometry(name, raw_vals=None):
+    """Извлекает A (см²), i_min (см), b (мм), h (мм), t (мм) из SORTAMENT или размеров трубы."""
+    if raw_vals is None:
+        raw_vals = SORTAMENT.get(name, None)
+    if raw_vals is None:
+        for k, v in SORTAMENT.items():
+            if isinstance(v, dict):
+                for sk, sv in v.items():
+                    if str(sk) in str(name) or f"{k}: {sk}" == str(name):
+                        raw_vals = sv
+                        break
+            elif str(k) == str(name):
+                raw_vals = v
+            if raw_vals is not None:
+                break
+
+    nums = []
+    if isinstance(raw_vals, (tuple, list)):
+        for x in raw_vals:
+            try:
+                nums.append(float(x))
+            except (ValueError, TypeError):
+                pass
+
+    triplet = re.search(
+        r"(\d+(?:[.,]\d+)?)\s*[xXхХ×]\s*(\d+(?:[.,]\d+)?)\s*[xXхХ×]\s*(\d+(?:[.,]\d+)?)",
+        str(name),
+    )
+
+    if len(nums) >= 2 and nums[0] > 0 and nums[-1] > 0:
+        A_cm2 = nums[0]
+        i_min = nums[-1]
+        b_mm = nums[1] if len(nums) >= 3 else 100.0
+        h_mm = nums[2] if len(nums) >= 4 else b_mm
+        t_mm = float(triplet.group(3).replace(",", ".")) if triplet else max(
+            2.0, (A_cm2 * 100.0) / max(1.0, 2.0 * (b_mm + h_mm))
+        )
+        if triplet:
+            h_mm = float(triplet.group(1).replace(",", "."))
+            b_mm = float(triplet.group(2).replace(",", "."))
+        return A_cm2, i_min, b_mm, h_mm, t_mm
+
+    if triplet:
+        h_mm = float(triplet.group(1).replace(",", "."))
+        b_mm = float(triplet.group(2).replace(",", "."))
+        t_mm = float(triplet.group(3).replace(",", "."))
+        b_in = max(0.0, b_mm - 2.0 * t_mm)
+        h_in = max(0.0, h_mm - 2.0 * t_mm)
+        A_cm2 = (b_mm * h_mm - b_in * h_in) / 100.0
+        ix_cm4 = (b_mm * (h_mm ** 3) - b_in * (h_in ** 3)) / 120000.0
+        iy_cm4 = (h_mm * (b_mm ** 3) - h_in * (b_in ** 3)) / 120000.0
+        i_min = math.sqrt(min(ix_cm4, iy_cm4) / max(1e-6, A_cm2))
+        return A_cm2, i_min, b_mm, h_mm, t_mm
+
+    return 0.0, 0.0, 0.0, 0.0, 0.0
+
+
 def build_catalog_list():
-    """Универсальный разбор SORTAMENT из sortament_db.py."""
+    """Разбирает SORTAMENT и сортирует профили по возрастанию площади."""
     items = []
 
     def parse_entry(name, vals):
@@ -37,27 +89,17 @@ def build_catalog_list():
             for sub_name, sub_vals in vals.items():
                 parse_entry(f"{name}: {sub_name}", sub_vals)
             return
-        if isinstance(vals, (tuple, list)):
-            nums = []
-            for x in vals:
-                try:
-                    nums.append(float(x))
-                except (ValueError, TypeError):
-                    pass
-            if len(nums) >= 2:
-                A_cm2 = nums[0]
-                i_min = nums[-1]
-                b_mm = nums[1] if len(nums) >= 3 else 0.0
-                h_mm = nums[2] if len(nums) >= 4 else b_mm
-                if A_cm2 > 0 and i_min > 0:
-                    items.append({
-                        "name": str(name),
-                        "A_cm2": A_cm2,
-                        "b_mm": b_mm,
-                        "h_mm": h_mm,
-                        "i_min": i_min,
-                        "mass": round(A_cm2 * 0.785, 2),
-                    })
+        A_cm2, i_min, b_mm, h_mm, t_mm = resolve_profile_geometry(name, vals)
+        if A_cm2 > 0 and i_min > 0:
+            items.append({
+                "name": str(name),
+                "A_cm2": A_cm2,
+                "b_mm": b_mm,
+                "h_mm": h_mm,
+                "t_mm": t_mm,
+                "i_min": i_min,
+                "mass": round(A_cm2 * 0.785, 2),
+            })
 
     for k, v in SORTAMENT.items():
         if "своё" not in str(k).lower():
@@ -66,25 +108,26 @@ def build_catalog_list():
     items.sort(key=lambda x: (x["A_cm2"], -x["i_min"]))
     return items
 
+
 CATALOG_ITEMS = build_catalog_list()
 CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
+
 def filter_catalog_by_type(type_filter):
-    """Разделяет полые трубы со стенкой по геометрии сечения (b x h) и фасонный прокат."""
+    """Разделяет трубы со стенкой, сплошной прокат и фасонные профили без смешивания круглых и квадратных."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
 
     is_solid = lambda n: ("2591" in n or "2590" in n or "полоса" in n.lower())
     no_solid = [it for it in CATALOG_ITEMS if not is_solid(it["name"])]
+    round_marks = ("кр.", "кр ", "круг", "ø", "10704", "8732", "3262", "32931")
 
-    # Все полые трубы (ГОСТ 30245, 8639, 8645, 10704, 8732, 3262 или со словом 'труба')
     all_pipes = [
         it for it in no_solid
-        if any(w in it["name"].lower() for w in ("труба", "30245", "8639", "8645", "10704", "8732", "3262"))
+        if any(w in it["name"].lower() for w in ("труба", "30245", "8639", "8645", "10704", "8732", "3262", "32931"))
     ]
 
     if "Трубы квадратные (со стенкой" in type_filter:
-        round_marks = ("кр.", "кр ", "круг", "ø", "10704", "8732", "3262", "32931")
         res = [
             it for it in all_pipes
             if not any(rm in it["name"].lower() for rm in round_marks)
@@ -95,30 +138,38 @@ def filter_catalog_by_type(type_filter):
         ]
         return res if res else all_pipes
 
-
     if "Трубы прямоугольные (со стенкой" in type_filter:
         res = [
             it for it in all_pipes
-            if ("прям" in it["name"].lower() or "8645" in it["name"])
-            or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) >= 0.1)
+            if not any(rm in it["name"].lower() for rm in round_marks)
+            and (
+                any(rc in it["name"].lower() for rc in ("прям.", "прям ", "прямоугол", "8645"))
+                or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) >= 0.1)
+            )
         ]
         return res if res else all_pipes
 
     if "Трубы круглые (со стенкой" in type_filter:
         res = [
             it for it in all_pipes
-            if any(w in it["name"].lower() for w in ("10704", "8732", "3262", "кр.", "круг", "ø"))
+            if any(rm in it["name"].lower() for rm in round_marks)
             or (it["b_mm"] > 0 and it["h_mm"] <= 0.1)
             or ("x" not in it["name"].lower() and "х" not in it["name"].lower())
         ]
         return res if res else all_pipes
 
     if "Квадрат сплошной" in type_filter:
-        res = [it for it in CATALOG_ITEMS if "2591" in it["name"] or ("квадрат" in it["name"].lower() and "труба" not in it["name"].lower())]
+        res = [
+            it for it in CATALOG_ITEMS
+            if "2591" in it["name"] or ("квадрат" in it["name"].lower() and "труба" not in it["name"].lower())
+        ]
         return res if res else CATALOG_ITEMS
 
     if "Круг сплошной" in type_filter:
-        res = [it for it in CATALOG_ITEMS if "2590" in it["name"] or ("круг" in it["name"].lower() and "труба" not in it["name"].lower())]
+        res = [
+            it for it in CATALOG_ITEMS
+            if "2590" in it["name"] or ("круг" in it["name"].lower() and "труба" not in it["name"].lower())
+        ]
         return res if res else CATALOG_ITEMS
 
     kw_map = {
@@ -135,40 +186,20 @@ def filter_catalog_by_type(type_filter):
     ]
     return res if res else no_solid
 
-def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0):
-    """Коэффициент продольного изгиба phi по СП 16.13330 (тип сечения b)."""
-    if lam <= 1e-6:
-        return 1.0
-    lam_bar = lam * math.sqrt(Ry_mpa / E_mpa)
-    if lam_bar <= 0.4:
-        return 1.0
-    alpha = 0.04
-    beta = 0.09
-    delta = 9.87 * (1.0 - alpha + beta * lam_bar) + lam_bar ** 2
-    phi = 0.5 * (delta - math.sqrt(max(0.0, delta ** 2 - 39.48 * (lam_bar ** 2)))) / (lam_bar ** 2)
-    return min(1.0, max(0.05, phi))
-
-def get_lambda_max(group, N_kn, Ry_mpa, E_mpa=206000.0, alpha_k=1.0):
-    """Предельная гибкость по СП 16.13330 (табл. 32 и 33)."""
-    alpha = max(0.5, min(1.0, alpha_k))
-    if N_kn < -1e-4:
-        if group in ("Верхний пояс", "Опорная стойка"):
-            return 180.0 - 60.0 * alpha
-        return 210.0 - 60.0 * alpha
-    else:
-        if group in ("Нижний пояс", "Верхний пояс", "Опорная стойка"):
-            return 250.0
-        return 350.0
 
 def get_default_truss():
-    """Стартовая ферма (14 узлов, 31 стержень, L=18 м)."""
+    """Стартовая ферма (14 узлов, 31 стержень, L = 18 м) с загружениями L1 и L3."""
     nodes = []
     for i in range(7):
-        nodes.append({"Узел": i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 0.0,
-                      "Опора X": (i == 0), "Опора Y": True, "Опора Z": (i in (0, 6))})
+        nodes.append({
+            "Узел": i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 0.0,
+            "Опора X": (i == 0), "Опора Y": True, "Опора Z": (i in (0, 6)),
+        })
     for i in range(7):
-        nodes.append({"Узел": 7 + i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 3.0,
-                      "Опора X": False, "Опора Y": True, "Опора Z": False})
+        nodes.append({
+            "Узел": 7 + i, "X, м": i * 3.0, "Y, м": 0.0, "Z, м": 3.0,
+            "Опора X": False, "Опора Y": True, "Опора Z": False,
+        })
 
     sq_list = filter_catalog_by_type("Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)")
     default_prof = sq_list[len(sq_list) // 3]["name"] if sq_list else (CATALOG_ITEMS[0]["name"] if CATALOG_ITEMS else "")
@@ -188,16 +219,20 @@ def get_default_truss():
         for idx, (u1, u2, grp) in enumerate(pairs)
     ]
     loads = [
-        {"Узел": 8, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
-        {"Узел": 9, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
-        {"Узел": 10, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
-        {"Узел": 11, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
-        {"Узел": 12, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
-        {"Узел": 1, "Fx, кН": 50.0, "Fy, кН": 0.0, "Fz, кН": -100.0},
+        {"Загружение": "L1", "Узел": 8, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
+        {"Загружение": "L1", "Узел": 9, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
+        {"Загружение": "L1", "Узел": 10, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
+        {"Загружение": "L1", "Узел": 11, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
+        {"Загружение": "L1", "Узел": 12, "Fx, кН": 0.0, "Fy, кН": 0.0, "Fz, кН": -10.0},
+        {"Загружение": "L3", "Узел": 1, "Fx, кН": 50.0, "Fy, кН": 0.0, "Fz, кН": -100.0},
     ]
     return pd.DataFrame(nodes), pd.DataFrame(elems), pd.DataFrame(loads)
+import numpy as np
+from catalog_utils import CATALOG_ITEMS, CATALOG_MAP
+
+
 def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0, add_sw=False):
-    """Статический МКЭ-расчёт фермы."""
+    """Статический МКЭ-расчёт фермы для одного загружения."""
     node_ids = nodes_df["Узел"].astype(int).tolist()
     id_to_idx = {nid: idx for idx, nid in enumerate(node_ids)}
     n_nodes = len(node_ids)
@@ -267,12 +302,95 @@ def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0,
 
     return U, forces_kn, elem_geom
 
-def check_element_sp16(N_kn, L_m, group, prof_info, Ry_mpa, gamma_c, E_mpa=206000.0, brace_mult=None):
-    """Проверяет стержень по СП 16 с учётом раскрепления поясов из плоскости фермы."""
-    A_cm2 = prof_info["A_cm2"]
-    i_min = prof_info["i_min"]
-    mu_x = MU_DEFAULT.get(group, 1.0)
-    mu_y = brace_mult.get(group, mu_x) if brace_mult else mu_x
+
+def compute_combo_states(nodes_df, elems_df, loads_df, profiles_list, rsu_df, add_sw=False):
+    """Считает загружения L1, L2, L3 и собирает комбинации из таблицы РСУ."""
+    ldf = loads_df.copy()
+    if "Загружение" not in ldf.columns:
+        ldf["Загружение"] = "L1"
+    ldf["Загружение"] = ldf["Загружение"].astype(str).str.strip()
+
+    case_u = {}
+    case_f = {}
+    elem_geom_ref = None
+    for cname, sw_flag in [("L1", add_sw), ("L2", False), ("L3", False)]:
+        sub_l = ldf[ldf["Загружение"] == cname]
+        u_vec, f_vec, eg = solve_truss_fem(nodes_df, elems_df, sub_l, profiles_list, add_sw=sw_flag)
+        case_u[cname] = u_vec
+        case_f[cname] = f_vec
+        if elem_geom_ref is None:
+            elem_geom_ref = eg
+
+    combos = []
+    n_el = len(elems_df)
+    for _, rr in rsu_df.dropna(subset=["Сочетание"]).iterrows():
+        label = str(rr["Сочетание"]).strip()
+        if not label:
+            continue
+        k1 = float(rr.get("k_L1", 0.0) or 0.0)
+        k2 = float(rr.get("k_L2", 0.0) or 0.0)
+        k3 = float(rr.get("k_L3", 0.0) or 0.0)
+        f_comb = [
+            k1 * case_f["L1"][i] + k2 * case_f["L2"][i] + k3 * case_f["L3"][i]
+            for i in range(n_el)
+        ]
+        u_comb = k1 * case_u["L1"] + k2 * case_u["L2"] + k3 * case_u["L3"]
+        combos.append((label, rr, f_comb, u_comb))
+
+    if not combos:
+        combos.append(("L1", {}, case_f["L1"], case_u["L1"]))
+
+    return combos, elem_geom_ref
+import math
+from catalog_utils import resolve_profile_geometry
+
+
+def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0, alpha_crv=0.03, beta_crv=0.06):
+    """Коэффициент продольного изгиба phi по табл. 7 СП 16.13330.2017."""
+    if lam <= 1e-6:
+        return 1.0
+    lam_bar = lam * math.sqrt(Ry_mpa / E_mpa)
+    if lam_bar <= 0.4:
+        return 1.0
+    delta = 9.87 * (1.0 - alpha_crv + beta_crv * lam_bar) + lam_bar ** 2
+    phi = 0.5 * (delta - math.sqrt(max(0.0, delta ** 2 - 39.48 * (lam_bar ** 2)))) / (lam_bar ** 2)
+    return min(1.0, max(0.05, phi))
+
+
+def get_lambda_max(group, N_kn, alpha_k=1.0):
+    """Предельная гибкость по табл. 32 и 33 СП 16.13330.2017."""
+    alpha = max(0.5, min(1.0, alpha_k))
+    if N_kn < -1e-4:
+        if "пояс" in group.lower() or "опор" in group.lower():
+            return 180.0 - 60.0 * alpha
+        return 210.0 - 60.0 * alpha
+    if "пояс" in group.lower() or "опор" in group.lower():
+        return 250.0
+    return 350.0
+
+
+def check_element_sp16(
+    N_kn, L_m, group, prof_info, Ry_mpa, gamma_c,
+    Ru_mpa=370.0, kn_net=1.0, mux_chord=1.0,
+    alpha_crv=0.03, beta_crv=0.06, E_mpa=206000.0, brace_mult=None,
+):
+    """Все изначальные проверки СП 16.13330.2017 и 8 проверок диаграммы факторов SCAD."""
+    A_cm2 = float(prof_info["A_cm2"])
+    i_min = float(prof_info["i_min"])
+    b_mm = float(prof_info.get("b_mm", 0.0))
+    h_mm = float(prof_info.get("h_mm", 0.0))
+    t_mm = float(prof_info.get("t_mm", 0.0))
+    if A_cm2 <= 0 or i_min <= 0:
+        A_cm2, i_min, b_mm, h_mm, t_mm = resolve_profile_geometry(prof_info.get("name", ""))
+        A_cm2 = max(1e-3, A_cm2)
+        i_min = max(1e-3, i_min)
+
+    An_cm2 = A_cm2 * kn_net
+    gamma_u = 1.30
+
+    base_mu = 0.8 if group in ("Раскос", "Стойка") else mux_chord
+    mu_x = base_mu
+    mu_y = brace_mult.get(group, base_mu) if brace_mult else base_mu
 
     lefx_cm = mu_x * L_m * 100.0
     lefy_cm = mu_y * L_m * 100.0
@@ -280,43 +398,174 @@ def check_element_sp16(N_kn, L_m, group, prof_info, Ry_mpa, gamma_c, E_mpa=20600
     lam_y = lefy_cm / i_min
     lam = max(lam_x, lam_y)
 
-    N_limit_str = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
+    N_limit_str = (An_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
     k_str = abs(N_kn) / N_limit_str if N_limit_str > 0 else 999.0
 
-    if N_kn < -1e-4:
-        phi_x = calc_phi_sp16(lam_x, Ry_mpa, E_mpa)
-        phi_y = calc_phi_sp16(lam_y, Ry_mpa, E_mpa)
-        phi = min(phi_x, phi_y)
-        k_stab = abs(N_kn) / (phi * N_limit_str) if (phi * N_limit_str) > 0 else 999.0
+    if N_kn > 1e-4:
+        N_limit_u = (An_cm2 * 1e-4) * (Ru_mpa * 1e3) * gamma_c / gamma_u
+        k_str_u = N_kn / N_limit_u if N_limit_u > 0 else 999.0
     else:
+        N_limit_u = 0.0
+        k_str_u = 0.0
+
+    k_nm = k_str
+
+    N_limit_gross = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
+    if N_kn < -1e-4:
+        phi_x = calc_phi_sp16(lam_x, Ry_mpa, E_mpa, alpha_crv, beta_crv)
+        phi_y = calc_phi_sp16(lam_y, Ry_mpa, E_mpa, alpha_crv, beta_crv)
+        phi = min(phi_x, phi_y)
+        k_stab_x = abs(N_kn) / (phi_x * N_limit_gross) if (phi_x * N_limit_gross) > 0 else 999.0
+        k_stab_y = abs(N_kn) / (phi_y * N_limit_gross) if (phi_y * N_limit_gross) > 0 else 999.0
+        k_stab = max(k_stab_x, k_stab_y)
+    else:
+        phi_x = 1.0
+        phi_y = 1.0
         phi = 1.0
+        k_stab_x = 0.0
+        k_stab_y = 0.0
         k_stab = 0.0
 
     alpha_k = max(0.5, min(1.0, max(k_str, k_stab)))
-    lam_max = get_lambda_max(group, N_kn, Ry_mpa, E_mpa, alpha_k)
+    lam_max = get_lambda_max(group, N_kn, alpha_k)
     k_lam = lam / lam_max if lam_max > 0 else 999.0
+    k_lam_x = lam_x / lam_max if lam_max > 0 else 999.0
+    k_lam_y = lam_y / lam_max if lam_max > 0 else 999.0
 
-    k_max = max(k_str, k_stab, k_lam)
+    if N_kn < -1e-4:
+        h_real = h_mm if h_mm > 0 else 100.0
+        b_real = b_mm if b_mm > 0 else 100.0
+        t_real = t_mm if t_mm > 0 else max(2.0, (A_cm2 * 100.0) / max(1.0, 2.0 * (b_real + h_real)))
+
+        if t_real <= 6.0:
+            r_bend = 2.0 * t_real
+        elif t_real <= 10.0:
+            r_bend = 2.5 * t_real
+        else:
+            r_bend = 3.0 * t_real
+
+        h_ef_w = max(1.0, h_real - 2.0 * r_bend)
+        b_ef_f = max(1.0, b_real - 2.0 * r_bend)
+        sqrt_ry_e = math.sqrt(Ry_mpa / E_mpa)
+        lam_bar_col = lam * sqrt_ry_e
+
+        if lam_bar_col <= 0.8:
+            lam_uw = 1.0 + 0.20 * lam_bar_col
+        elif lam_bar_col <= 4.0:
+            lam_uw = 1.2 + 0.35 * lam_bar_col
+        else:
+            lam_uw = 2.6
+        lam_uf = lam_uw
+
+        lam_w = (h_ef_w / t_real) * sqrt_ry_e
+        lam_f = (b_ef_f / t_real) * sqrt_ry_e
+        k_loc_w = lam_w / lam_uw
+        k_loc_f = lam_f / lam_uf
+    else:
+        lam_w = 0.0
+        lam_uw = 0.0
+        lam_f = 0.0
+        lam_uf = 0.0
+        k_loc_w = 0.0
+        k_loc_f = 0.0
+
+    k_loc = max(k_loc_w, k_loc_f)
+    k_max = max(k_str, k_str_u, k_nm, k_stab, k_lam, k_loc)
     return {
         "k_str": k_str,
+        "k_str_u": k_str_u,
+        "k_nm": k_nm,
         "k_stab": k_stab,
+        "k_stab_x": k_stab_x,
+        "k_stab_y": k_stab_y,
         "k_lam": k_lam,
+        "k_lam_x": k_lam_x,
+        "k_lam_y": k_lam_y,
+        "k_loc": k_loc,
+        "k_loc_w": k_loc_w,
+        "k_loc_f": k_loc_f,
+        "lam_w": lam_w,
+        "lam_uw": lam_uw,
+        "lam_f": lam_f,
+        "lam_uf": lam_uf,
         "k_max": k_max,
         "lam": lam,
         "lam_x": lam_x,
         "lam_y": lam_y,
+        "lefx_cm": lefx_cm,
+        "lefy_cm": lefy_cm,
         "lam_max": lam_max,
         "phi": phi,
+        "phi_x": phi_x,
+        "phi_y": phi_y,
+        "N_limit_str": N_limit_str,
+        "N_limit_u": N_limit_u,
+        "N_limit_gross": N_limit_gross,
         "mu_y": mu_y,
     }
 
-def optimize_truss_sections(
-    nodes_df, elems_df, loads_df,
-    target_k_dict, allowed_catalog,
-    Ry_mpa=240.0, gamma_c=1.0, unify_by_group=False,
-    add_sw=False, brace_mult=None, max_outer_iter=15
+
+def evaluate_element_across_rsu(
+    elem_idx, L_m, grp, prof_info, Ry_mpa, Ru_mpa, gamma_c,
+    kn_net, mux_chord, alpha_crv, beta_crv, brace_mult, combos,
 ):
-    """Итерационный подбор минимальных сечений под K_исп <= 1.0."""
+    """Выбирает наихудшие K_исп по каждой группе проверок среди отмеченных сочетаний РСУ."""
+    best = {key: (-1.0, "—", 0.0, None) for key in ("str", "stab", "lam", "loc")}
+
+    for cname, rr, f_comb, _ in combos:
+        N_kn = f_comb[elem_idx]
+        chk = check_element_sp16(
+            N_kn, L_m, grp, prof_info, Ry_mpa, gamma_c,
+            Ru_mpa=Ru_mpa, kn_net=kn_net, mux_chord=mux_chord,
+            alpha_crv=alpha_crv, beta_crv=beta_crv, brace_mult=brace_mult,
+        )
+        if bool(rr.get("Прочность и N+M (пп. 7.1.1, 9.1.1)", True)):
+            k_g = max(chk["k_str"], chk["k_str_u"], chk["k_nm"])
+            if k_g >= best["str"][0]:
+                best["str"] = (k_g, cname, N_kn, chk)
+        if bool(rr.get("Устойчивость XOY/XOZ (пп. 7.1.3, 7.2.2)", True)):
+            if chk["k_stab"] >= best["stab"][0]:
+                best["stab"] = (chk["k_stab"], cname, N_kn, chk)
+        if bool(rr.get("Гибкость (п. 10.4.1)", True)):
+            if chk["k_lam"] >= best["lam"][0]:
+                best["lam"] = (chk["k_lam"], cname, N_kn, chk)
+        if bool(rr.get("Местная уст. стенки/полки (п. 7.3)", True)):
+            if chk["k_loc"] >= best["loc"][0]:
+                best["loc"] = (chk["k_loc"], cname, N_kn, chk)
+
+    k_gov = 0.0
+    gov_combo = "—"
+    gov_N = combos[0][2][elem_idx]
+    gov_chk = check_element_sp16(
+        gov_N, L_m, grp, prof_info, Ry_mpa, gamma_c,
+        Ru_mpa=Ru_mpa, kn_net=kn_net, mux_chord=mux_chord,
+        alpha_crv=alpha_crv, beta_crv=beta_crv, brace_mult=brace_mult,
+    )
+    for key in ("str", "stab", "lam", "loc"):
+        val, cname, n_c, chk_c = best[key]
+        if chk_c is None:
+            best[key] = (0.0, "выкл.", gov_N, gov_chk)
+        elif val >= k_gov:
+            k_gov = val
+            gov_combo = cname
+            gov_N = n_c
+            gov_chk = chk_c
+
+    return k_gov, gov_combo, gov_N, gov_chk, best
+import pandas as pd
+from catalog_utils import CATALOG_MAP
+from fem_solver import compute_combo_states
+from sp16_checks import evaluate_element_across_rsu
+
+
+def optimize_truss_sections(
+    nodes_df, elems_df, loads_df, rsu_df,
+    target_k_dict, allowed_catalog,
+    Ry_mpa=240.0, Ru_mpa=370.0, gamma_c=1.0,
+    kn_net=1.0, mux_chord=1.0, alpha_crv=0.03, beta_crv=0.06,
+    unify_by_group=False, add_sw=False, brace_mult=None, max_outer_iter=15,
+):
+    """Итерационный подбор минимальных сечений под K_исп <= 1.0 по таблице сочетаний РСУ."""
     nodes_df = pd.DataFrame(nodes_df).dropna(subset=["Узел", "X, м", "Y, м", "Z, м"]).reset_index(drop=True)
     elems_df = pd.DataFrame(elems_df).dropna(subset=["Узел 1", "Узел 2"]).reset_index(drop=True)
     loads_df = pd.DataFrame(loads_df).dropna(subset=["Узел"]).fillna(0.0).reset_index(drop=True)
@@ -324,38 +573,39 @@ def optimize_truss_sections(
     current_profiles = elems_df["Начальный профиль"].tolist()
     iter_log = []
 
-    _, init_forces_kn, init_geom = solve_truss_fem(
-        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+    init_combos, init_geom = compute_combo_states(
+        nodes_df, elems_df, loads_df, current_profiles, rsu_df, add_sw=add_sw
     )
     init_k_list = []
     init_mass_list = []
     for idx, er in elems_df.iterrows():
         grp = str(er.get("Группа", "Раскос"))
         prof_init = init_geom[idx][4]
-        chk_init = check_element_sp16(
-            init_forces_kn[idx], init_geom[idx][2], grp, prof_init, Ry_mpa, gamma_c, brace_mult=brace_mult
+        k_init, _, _, _, _ = evaluate_element_across_rsu(
+            idx, init_geom[idx][2], grp, prof_init, Ry_mpa, Ru_mpa, gamma_c,
+            kn_net, mux_chord, alpha_crv, beta_crv, brace_mult, init_combos,
         )
-        init_k_list.append(round(chk_init["k_max"], 3))
+        init_k_list.append(round(k_init, 3))
         init_mass_list.append(prof_init["mass"] * init_geom[idx][2])
 
     for outer_it in range(1, max_outer_iter + 1):
-        U, forces_kn, elem_geom = solve_truss_fem(
-            nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+        combos, elem_geom = compute_combo_states(
+            nodes_df, elems_df, loads_df, current_profiles, rsu_df, add_sw=add_sw
         )
 
         picked_profiles = []
         for idx, er in elems_df.iterrows():
             grp = str(er.get("Группа", "Раскос"))
             k_target = float(target_k_dict.get(grp, 1.0))
-            N_kn = forces_kn[idx]
             L_m = elem_geom[idx][2]
 
             chosen = allowed_catalog[-1]["name"]
             for cand in allowed_catalog:
-                chk = check_element_sp16(
-                    N_kn, L_m, grp, cand, Ry_mpa, gamma_c, brace_mult=brace_mult
+                k_cand, _, _, _, _ = evaluate_element_across_rsu(
+                    idx, L_m, grp, cand, Ry_mpa, Ru_mpa, gamma_c,
+                    kn_net, mux_chord, alpha_crv, beta_crv, brace_mult, combos,
                 )
-                if chk["k_max"] <= k_target:
+                if k_cand <= k_target:
                     chosen = cand["name"]
                     break
             picked_profiles.append(chosen)
@@ -384,36 +634,79 @@ def optimize_truss_sections(
         if changed == 0:
             break
 
-    U, forces_kn, elem_geom = solve_truss_fem(
-        nodes_df, elems_df, loads_df, current_profiles, add_sw=add_sw
+    combos, elem_geom = compute_combo_states(
+        nodes_df, elems_df, loads_df, current_profiles, rsu_df, add_sw=add_sw
     )
+    U_env = max((c[3] for c in combos), key=lambda u: float(abs(u.reshape((-1, 3))[:, 2]).max()))
 
     res_rows = []
     for idx, er in elems_df.iterrows():
         grp = str(er.get("Группа", "Раскос"))
         k_target = float(target_k_dict.get(grp, 1.0))
-        N_kn = forces_kn[idx]
         i1, i2, L_m, _, prof_info = elem_geom[idx]
-        chk = check_element_sp16(
-            N_kn, L_m, grp, prof_info, Ry_mpa, gamma_c, brace_mult=brace_mult
+        k_gov, gov_combo, N_kn, _, best = evaluate_element_across_rsu(
+            idx, L_m, grp, prof_info, Ry_mpa, Ru_mpa, gamma_c,
+            kn_net, mux_chord, alpha_crv, beta_crv, brace_mult, combos,
         )
         mass_el = prof_info["mass"] * L_m
-
         A_cm2 = prof_info["A_cm2"]
         i_min = prof_info["i_min"]
-        sig_mpa = (abs(N_kn) * 10.0) / A_cm2 if A_cm2 > 0 else 0.0
-        N_cap = (A_cm2 * 1e-4) * (Ry_mpa * 1e3) * gamma_c
 
-        calc_str = f"{sig_mpa:.1f} / ({Ry_mpa:.0f}·{gamma_c:.2f}) = {chk['k_str']:.3f}"
-        if N_kn < -1e-4:
-            calc_stab = f"φ={chk['phi']:.3f}; {abs(N_kn):.1f}/({chk['phi']:.3f}·{N_cap:.1f}) = {chk['k_stab']:.3f}"
+        _, c_str, n_str, chk_str = best["str"]
+        _, c_stab, n_stab, chk_stab = best["stab"]
+        _, c_lam, _, chk_lam = best["lam"]
+        _, c_loc, n_loc, chk_loc = best["loc"]
+
+        sig_mpa = (abs(n_str) * 10.0) / (A_cm2 * kn_net) if (A_cm2 * kn_net) > 0 else 0.0
+        calc_str = f"{sig_mpa:.1f} / ({Ry_mpa:.0f}·{gamma_c:.2f}) = {chk_str['k_str']:.3f} [{c_str}]"
+        calc_str_u = (
+            f"N·γu/(An·Ru·γc) = {n_str:.1f}/{chk_str['N_limit_u']:.1f} = {chk_str['k_str_u']:.3f} [{c_str}]"
+            if n_str > 1e-4 else "Сжатие (не треб.)"
+        )
+        calc_nm = f"{chk_str['k_str']:.3f} + 0.000 + 0.000 (Mx=0, My=0) = {chk_str['k_nm']:.3f} [{c_str}]"
+
+        if n_stab < -1e-4:
+            calc_stab = (
+                f"φ={chk_stab['phi']:.3f}; {abs(n_stab):.1f}/"
+                f"({chk_stab['phi']:.3f}·{chk_stab['N_limit_gross']:.1f}) = {chk_stab['k_stab']:.3f} [{c_stab}]"
+            )
+            calc_stab_x = (
+                f"φx={chk_stab['phi_x']:.3f}; {abs(n_stab):.1f}/"
+                f"({chk_stab['phi_x']:.3f}·{chk_stab['N_limit_gross']:.1f}) = {chk_stab['k_stab_x']:.3f} [{c_stab}]"
+            )
+            calc_stab_y = (
+                f"φy={chk_stab['phi_y']:.3f}; {abs(n_stab):.1f}/"
+                f"({chk_stab['phi_y']:.3f}·{chk_stab['N_limit_gross']:.1f}) = {chk_stab['k_stab_y']:.3f} [{c_stab}]"
+            )
         else:
             calc_stab = "Растяжение (не треб.)"
+            calc_stab_x = "Растяжение (не треб.)"
+            calc_stab_y = "Растяжение (не треб.)"
 
-        ref_t = "табл. 32" if N_kn < -1e-4 else "табл. 33"
-        calc_lam = f"λ={chk['lam']:.1f} (λx={chk['lam_x']:.1f}; λy={chk['lam_y']:.1f}) / {chk['lam_max']:.1f} ({ref_t}) = {chk['k_lam']:.3f}"
+        if n_loc < -1e-4:
+            calc_loc = f"λ̄w={chk_loc['lam_w']:.2f} / λ̄uw={chk_loc['lam_uw']:.2f} = {chk_loc['k_loc']:.3f} [{c_loc}]"
+            calc_loc_w = f"λ̄w={chk_loc['lam_w']:.2f} / λ̄uw={chk_loc['lam_uw']:.2f} = {chk_loc['k_loc_w']:.3f} [{c_loc}]"
+            calc_loc_f = f"λ̄f={chk_loc['lam_f']:.2f} / λ̄uf={chk_loc['lam_uf']:.2f} = {chk_loc['k_loc_f']:.3f} [{c_loc}]"
+        else:
+            calc_loc = "Растяжение (не треб.)"
+            calc_loc_w = "Растяжение (не треб.)"
+            calc_loc_f = "Растяжение (не треб.)"
 
-        verdict = "✅ Проходит (≤ 1,0)" if chk["k_max"] <= 1.0 else "❌ Не хватает сортамента (> 1,0)"
+        ref_t = "табл. 32" if chk_lam["k_stab"] > 0 else "табл. 33"
+        calc_lam = (
+            f"λ={chk_lam['lam']:.1f} (λx={chk_lam['lam_x']:.1f}; λy={chk_lam['lam_y']:.1f}) / "
+            f"{chk_lam['lam_max']:.1f} ({ref_t}) = {chk_lam['k_lam']:.3f} [{c_lam}]"
+        )
+        calc_lam_x = (
+            f"λx={chk_lam['lefx_cm']:.0f}/{i_min:.2f}={chk_lam['lam_x']:.1f} / "
+            f"{chk_lam['lam_max']:.1f} ({ref_t}) = {chk_lam['k_lam_x']:.3f} [{c_lam}]"
+        )
+        calc_lam_y = (
+            f"λy={chk_lam['lefy_cm']:.0f}/{i_min:.2f}={chk_lam['lam_y']:.1f} / "
+            f"{chk_lam['lam_max']:.1f} ({ref_t}) = {chk_lam['k_lam_y']:.3f} [{c_lam}]"
+        )
+
+        verdict = f"✅ Проходит (≤ 1,0) [{gov_combo}]" if k_gov <= 1.0 else f"❌ Не хватает сортамента (> 1,0) [{gov_combo}]"
 
         res_rows.append({
             "Стержень": int(er["Стержень"]),
@@ -425,43 +718,90 @@ def optimize_truss_sections(
             "Исходный профиль": str(er["Начальный профиль"]),
             "Исх. K_исп": init_k_list[idx],
             "Подобранный профиль": prof_info["name"],
-            "A, см²": A_cm2,
-            "i_min, см": i_min,
+            "A, см²": round(A_cm2, 2),
+            "i_min, см": round(i_min, 2),
             "Масса, кг": round(mass_el, 1),
-            "Напряжение σ = |N|/A, МПа": round(sig_mpa, 1),
+            "Напряжение σ = |N|/An, МПа": round(sig_mpa, 1),
             "Прочность: σ/(Ry·γc) ≤ 1 (п. 7.1.1, ф. (5) СП 16)": calc_str,
-            "K прочн.": round(chk["k_str"], 3),
+            "K прочн.": round(chk_str["k_str"], 3),
+            "Расчёт по Ru (п. 7.1.2, ф. (6) СП 16)": calc_str_u,
+            "K_исп по Ru (п. 7.1.2)": round(chk_str["k_str_u"], 3),
             "Устойчивость: |N|/(φ·A·Ry·γc) ≤ 1 (п. 7.1.3, ф. (7), табл. 31 СП 16)": calc_stab,
-            "K устойч.": round(chk["k_stab"], 3),
+            "K устойч.": round(chk_stab["k_stab"], 3),
             "Гибкость: λ=(μ·L)/i_min ≤ λ_пред (п. 10.4.1, табл. 32–33 СП 16)": calc_lam,
-            "K гибк.": round(chk["k_lam"], 3),
-            "Нов. K_исп": round(chk["k_max"], 3),
+            "K гибк.": round(chk_lam["k_lam"], 3),
+            "Местная уст. стенки (п. 7.3.1–7.3.6 СП 16)": calc_loc,
+            "K_исп мест. уст. (п. 7.3)": round(chk_loc["k_loc"], 3),
+            "Прочность при совместном действии N и M без учета пластики (п. 9.1.1)": calc_nm,
+            "K_исп (п. 9.1.1)": round(chk_str["k_nm"], 3),
+            "Устойчивость при сжатии в плоскости XOY (XOU) (пп. 7.1.3, 7.2.2)": calc_stab_x,
+            "K_исп XOY (пп. 7.1.3, 7.2.2)": round(chk_stab["k_stab_x"], 3),
+            "Устойчивость при сжатии в плоскости XOZ (XOV) (пп. 7.1.3, 7.2.2)": calc_stab_y,
+            "K_исп XOZ (пп. 7.1.3, 7.2.2)": round(chk_stab["k_stab_y"], 3),
+            "Предельная гибкость в плоскости XOY (п. 10.4.1)": calc_lam_x,
+            "K_исп гибк. XOY (п. 10.4.1)": round(chk_lam["k_lam_x"], 3),
+            "Предельная гибкость в плоскости XOZ (п. 10.4.1)": calc_lam_y,
+            "K_исп гибк. XOZ (п. 10.4.1)": round(chk_lam["k_lam_y"], 3),
+            "Предельная гибкость стенки из условия местной устойчивости (пп. 7.3.2, 7.3.11, 8.5.1–8.5.8, 9.4.2, 9.4.3, 9.4.9)": calc_loc_w,
+            "K_исп стенка (пп. 7.3.2, 7.3.11, 8.5.1–8.5.8, 9.4.2, 9.4.3, 9.4.9)": round(chk_loc["k_loc_w"], 3),
+            "Предельная гибкость свеса полки (поясного листа) из условия местной устойчивости (пп. 7.3.8, 7.3.11, 8.5.18, 9.4.7, 9.4.9)": calc_loc_f,
+            "K_исп полка (пп. 7.3.8, 7.3.11, 8.5.18, 9.4.7, 9.4.9)": round(chk_loc["k_loc_f"], 3),
+            "РСУ Прочность и N+M": f"{best['str'][0]:.3f} [{c_str}]",
+            "РСУ Устойчивость XOY/XOZ": f"{best['stab'][0]:.3f} [{c_stab}]",
+            "РСУ Гибкость": f"{best['lam'][0]:.3f} [{c_lam}]",
+            "РСУ Местная уст. стенки/полки": f"{best['loc'][0]:.3f} [{c_loc}]",
+            "Нов. K_исп": round(k_gov, 3),
             "Цель K": round(k_target, 2),
             "Статус": verdict,
-            "_i1": i1, "_i2": i2,
+            "_i1": i1,
+            "_i2": i2,
         })
 
     coords = nodes_df[["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
-    return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U, sum(init_mass_list)
+    return pd.DataFrame(res_rows), pd.DataFrame(iter_log), coords, U_env, sum(init_mass_list)
+import io
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+from catalog_utils import CATALOG_ITEMS, STEEL_PROPS, filter_catalog_by_type, get_default_truss
+from optimizer import optimize_truss_sections
+
+st.set_page_config(page_title="Итерационный подбор сечений фермы (СП 16.13330 / SCAD)", layout="wide")
+st.title("Автоматический подбор сечений элементов фермы по СП 16.13330 и РСУ")
 
 with st.sidebar:
-    st.header("1. Нормы и сортамент для подбора")
-    steel_grade = st.selectbox("Марка стали (СП 16.13330):", list(STEEL_RY.keys()), index=1)
+    st.header("1. Нормы, кривая устойчивости и сортамент")
+    steel_grade = st.selectbox("Марка стали (СП 16.13330):", list(STEEL_PROPS.keys()), index=1)
     gamma_c = st.number_input("Коэф. условий работы γc:", 0.70, 1.10, 1.00, 0.05)
-    type_filter = st.selectbox("Тип сечений для подбора:", [
-        "Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)",
-        "Трубы прямоугольные (со стенкой, ГОСТ 30245 / 8645)",
-        "Трубы круглые (со стенкой, ГОСТ 10704 / 8732)",
-        "Квадрат сплошной (ГОСТ 2591-2006)",
-        "Круг сплошной (ГОСТ 2590-2006)",
-        "Уголки парные тавром (2L)",
-        "Уголки равнополочные (ГОСТ 8509)",
-        "Двутавры (ГОСТ Р 57837 / 8239)",
-        "Швеллеры (ГОСТ 8240)",
-        "Все профили из базы",
-    ])
+    kn_net = st.number_input("Коэф. ослабления нетто An/A (п. 7.1.1):", 0.70, 1.00, 1.00, 0.05)
+    curve_type = st.selectbox(
+        "Кривая устойчивости (табл. 7 СП 16.13330):",
+        [
+            "a (α=0.03, β=0.06 — замкнутые трубы)",
+            "b (α=0.04, β=0.09 — прокатные)",
+            "c (α=0.04, β=0.14 — составные)",
+        ],
+        index=0,
+    )
+    mux_chord = st.number_input("Коэф. расчётной длины пояса μx (как в КЭ SCAD):", 0.5, 2.0, 1.0, 0.05)
+    type_filter = st.selectbox(
+        "Тип сечений для подбора:",
+        [
+            "Трубы квадратные (со стенкой, ГОСТ 30245 / 8639)",
+            "Трубы прямоугольные (со стенкой, ГОСТ 30245 / 8645)",
+            "Трубы круглые (со стенкой, ГОСТ 10704 / 8732)",
+            "Квадрат сплошной (ГОСТ 2591-2006)",
+            "Круг сплошной (ГОСТ 2590-2006)",
+            "Уголки парные тавром (2L)",
+            "Уголки равнополочные (ГОСТ 8509)",
+            "Двутавры (ГОСТ Р 57837 / 8239)",
+            "Швеллеры (ГОСТ 8240)",
+            "Все профили из базы",
+        ],
+    )
     unify_by_group = st.checkbox("Унифицировать сечение внутри каждой группы", value=True)
-    add_sw = st.checkbox("Учитывать собственный вес при пересчёте", value=True)
+    add_sw = st.checkbox("Учитывать собственный вес в загружении L1", value=True)
 
     st.header("2. Загрузка фермы из Excel (.xlsx)")
     up_file = st.file_uploader("Загрузить листы 'Узлы', 'Стержни', 'Нагрузки':", type=["xlsx"])
@@ -473,16 +813,60 @@ with st.sidebar:
             if "Начальный профиль" not in e_up.columns and "Профиль" in e_up.columns:
                 e_up = e_up.rename(columns={"Профиль": "Начальный профиль"})
             st.session_state["opt_elems"] = e_up
-            st.session_state["opt_loads"] = xl.parse("Нагрузки")
+            l_up = xl.parse("Нагрузки")
+            if "Загружение" not in l_up.columns:
+                l_up["Загружение"] = "L1"
+            st.session_state["opt_loads"] = l_up
             st.success("Ферма успешно загружена!")
         except Exception as e:
             st.error(f"Ошибка чтения Excel: {e}")
+
+if curve_type.startswith("a"):
+    alpha_crv, beta_crv = 0.03, 0.06
+elif curve_type.startswith("b"):
+    alpha_crv, beta_crv = 0.04, 0.09
+else:
+    alpha_crv, beta_crv = 0.04, 0.14
 
 if "opt_nodes" not in st.session_state:
     nd, ed, ld = get_default_truss()
     st.session_state["opt_nodes"] = nd
     st.session_state["opt_elems"] = ed
     st.session_state["opt_loads"] = ld
+
+if "rsu_df" not in st.session_state:
+    st.session_state["rsu_df"] = pd.DataFrame([
+        {
+            "Сочетание": "L1 (постоянная)",
+            "k_L1": 1.0,
+            "k_L2": 0.0,
+            "k_L3": 0.0,
+            "Прочность и N+M (пп. 7.1.1, 9.1.1)": True,
+            "Устойчивость XOY/XOZ (пп. 7.1.3, 7.2.2)": True,
+            "Гибкость (п. 10.4.1)": True,
+            "Местная уст. стенки/полки (п. 7.3)": True,
+        },
+        {
+            "Сочетание": "L1+L2",
+            "k_L1": 1.0,
+            "k_L2": 1.0,
+            "k_L3": 0.0,
+            "Прочность и N+M (пп. 7.1.1, 9.1.1)": True,
+            "Устойчивость XOY/XOZ (пп. 7.1.3, 7.2.2)": True,
+            "Гибкость (п. 10.4.1)": False,
+            "Местная уст. стенки/полки (п. 7.3)": True,
+        },
+        {
+            "Сочетание": "L1+L3",
+            "k_L1": 1.0,
+            "k_L2": 0.0,
+            "k_L3": 1.0,
+            "Прочность и N+M (пп. 7.1.1, 9.1.1)": True,
+            "Устойчивость XOY/XOZ (пп. 7.1.3, 7.2.2)": True,
+            "Гибкость (п. 10.4.1)": True,
+            "Местная уст. стенки/полки (п. 7.3)": True,
+        },
+    ])
 
 target_k_dict = {
     "Нижний пояс": 1.0,
@@ -493,9 +877,9 @@ target_k_dict = {
 }
 
 tab1, tab2, tab3 = st.tabs([
-    "📝 Исходная геометрия, раскрепление и нагрузки",
-    "📊 Подобранные сечения и проверки СП 16",
-    "📐 Плоская 2D-схема и сводка проверок"
+    "📝 Исходная геометрия, раскрепление, нагрузки и РСУ",
+    "📊 Подобранные сечения и проверки СП 16 / SCAD",
+    "📐 Плоская 2D-схема и сводка проверок",
 ])
 
 with tab1:
@@ -518,7 +902,7 @@ with tab1:
             else None
         )
     with b_col2:
-        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", opt_keys, index=3)
+        bot_brace_lbl = st.selectbox("Раскрепление нижнего пояса из плоскости:", opt_keys, index=0)
         bot_custom_m = (
             st.number_input("Расчётная длина нижнего пояса lef,y, м:", 0.5, 60.0, 6.0, 0.5)
             if brace_options[bot_brace_lbl] is None
@@ -529,13 +913,13 @@ with tab1:
         sub = df_src[df_src["Группа"] == grp_name] if "Группа" in df_src.columns else pd.DataFrame()
         if sub.empty:
             return fallback_m
-        nd = st.session_state["opt_nodes"].set_index("Узел")
+        nd_idx = st.session_state["opt_nodes"].set_index("Узел")
         lens = []
         for _, er in sub.iterrows():
             u1, u2 = er.get("Узел 1"), er.get("Узел 2")
-            if u1 in nd.index and u2 in nd.index:
-                p1 = nd.loc[u1, ["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
-                p2 = nd.loc[u2, ["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
+            if u1 in nd_idx.index and u2 in nd_idx.index:
+                p1 = nd_idx.loc[u1, ["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
+                p2 = nd_idx.loc[u2, ["X, м", "Y, м", "Z, м"]].astype(float).to_numpy()
                 d = float(np.linalg.norm(p2 - p1))
                 if d > 1e-4:
                     lens.append(d)
@@ -560,13 +944,33 @@ with tab1:
         "Раскос": 0.8,
     }
 
-
     c1, c2 = st.columns([1.15, 1])
     with c1:
         st.subheader("Узлы и опоры")
-        nodes_df = st.data_editor(st.session_state["opt_nodes"], num_rows="dynamic", use_container_width=True, key="ed_onodes")
-        st.subheader("Узловые нагрузки (кН)")
-        loads_df = st.data_editor(st.session_state["opt_loads"], num_rows="dynamic", use_container_width=True, key="ed_oloads")
+        nodes_df = st.data_editor(
+            st.session_state["opt_nodes"],
+            num_rows="dynamic",
+            use_container_width=True,
+            key="ed_onodes",
+        )
+        st.subheader("Узловые нагрузки (кН) по загружениям L1, L2, L3")
+        _base_loads = st.session_state["opt_loads"].copy()
+        if "Загружение" not in _base_loads.columns:
+            _base_loads["Загружение"] = "L1"
+        loads_df = st.data_editor(
+            _base_loads,
+            num_rows="dynamic",
+            use_container_width=True,
+            key="ed_oloads",
+            column_config={
+                "Загружение": st.column_config.SelectboxColumn(
+                    "Загружение",
+                    options=["L1", "L2", "L3"],
+                    default="L1",
+                    required=True,
+                ),
+            },
+        )
     with c2:
         st.subheader("Стержни фермы (группы и начальные профили)")
         elems_df = st.data_editor(
@@ -578,28 +982,47 @@ with tab1:
                 "Группа": st.column_config.SelectboxColumn(
                     "Группа",
                     options=["Нижний пояс", "Верхний пояс", "Опорная стойка", "Стойка", "Раскос"],
-                    required=True
+                    required=True,
                 ),
                 "Начальный профиль": st.column_config.SelectboxColumn(
                     "Начальный профиль",
                     options=[it["name"] for it in CATALOG_ITEMS],
-                    required=True
+                    required=True,
                 ),
-            }
+            },
         )
+
+    st.subheader("Сочетания нагрузок (РСУ) для проверок СП 16.13330")
+    st.caption("Для каждой проверки подбирается и отображается максимум K_исп среди отмеченных сочетаний.")
+    rsu_df = st.data_editor(
+        st.session_state["rsu_df"],
+        num_rows="dynamic",
+        use_container_width=True,
+        hide_index=True,
+        key="ed_rsu_table",
+    )
 
 try:
     allowed_cat = filter_catalog_by_type(type_filter)
-    Ry_val = STEEL_RY[steel_grade]
+    Ry_val = STEEL_PROPS[steel_grade]["Ry"]
+    Ru_val = STEEL_PROPS[steel_grade]["Ru"]
     res_df, log_df, coords, U_vec, init_mass = optimize_truss_sections(
-        nodes_df, elems_df, loads_df,
+        nodes_df,
+        elems_df,
+        loads_df,
+        rsu_df,
         target_k_dict=target_k_dict,
         allowed_catalog=allowed_cat,
         Ry_mpa=Ry_val,
+        Ru_mpa=Ru_val,
         gamma_c=gamma_c,
+        kn_net=kn_net,
+        mux_chord=mux_chord,
+        alpha_crv=alpha_crv,
+        beta_crv=beta_crv,
         unify_by_group=unify_by_group,
         add_sw=add_sw,
-        brace_mult=brace_mult
+        brace_mult=brace_mult,
     )
 
     with tab2:
@@ -608,12 +1031,21 @@ try:
         max_k_init = res_df["Исх. K_исп"].max()
         max_k_new = res_df["Нов. K_исп"].max()
         max_uz = abs(U_vec.reshape((-1, 3))[:, 2]).max() * 1000.0
-        m1.metric("Масса фермы (Было → Стало)", f"{tot_mass:.1f} кг", delta=f"{tot_mass - init_mass:+.1f} кг (было {init_mass:.1f})")
-        m2.metric("Макс. K_исп (Было → Стало)", f"{max_k_new:.3f}", delta=f"{max_k_new - max_k_init:+.3f} (было {max_k_init:.3f})", delta_color="inverse")
+        m1.metric(
+            "Масса фермы (Было → Стало)",
+            f"{tot_mass:.1f} кг",
+            delta=f"{tot_mass - init_mass:+.1f} кг (было {init_mass:.1f})",
+        )
+        m2.metric(
+            "Макс. K_исп (Было → Стало)",
+            f"{max_k_new:.3f}",
+            delta=f"{max_k_new - max_k_init:+.3f} (было {max_k_init:.3f})",
+            delta_color="inverse",
+        )
         m3.metric("Макс. вертикальный прогиб", f"{max_uz:.2f} мм")
         m4.metric("Итераций подбора", f"{len(log_df)}")
 
-        st.subheader("Ведомость подобранных сечений и проверок (СП 16.13330.2017)")
+        st.subheader("Ведомость подобранных сечений и всех проверок (СП 16.13330.2017 / SCAD)")
         show_df = res_df.drop(columns=["_i1", "_i2"])
         st.dataframe(show_df, use_container_width=True, hide_index=True)
 
@@ -637,11 +1069,12 @@ try:
             grp_summary.to_excel(writer, sheet_name="Сводка по группам", index=False)
             nodes_df.to_excel(writer, sheet_name="Узлы", index=False)
             loads_df.to_excel(writer, sheet_name="Нагрузки", index=False)
+            rsu_df.to_excel(writer, sheet_name="РСУ", index=False)
         st.download_button(
-            "📥 Скачать ведомость подобранных сечений (.xlsx)",
+            "📥 Скачать ведомость подобранных сечений и РСУ (.xlsx)",
             data=buf.getvalue(),
-            file_name="podbor_secheniy_fermy.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            file_name="podbor_secheniy_fermy_SP16_SCAD.xlsx",
+            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         )
 
     with tab3:
@@ -669,19 +1102,20 @@ try:
                 line=dict(color=col_c, width=4.0),
                 name=f"Ст.{st_num} ({r['Группа']}): K_исп = {k_val:.3f}",
                 hoverinfo="name",
-                showlegend=False
+                showlegend=False,
             ))
 
             t_pos = 0.32 if r["Группа"] == "Раскос" else 0.50
             tx = p1[0] + t_pos * (p2[0] - p1[0])
             tz = p1[2] + t_pos * (p2[2] - p1[2])
             fig2d.add_annotation(
-                x=tx, y=tz,
+                x=tx,
+                y=tz,
                 text=f"<b>{st_num}</b>",
                 showarrow=False,
                 font=dict(size=10, color=col_c),
                 bgcolor="rgba(255, 255, 255, 0.85)",
-                borderpad=1.5
+                borderpad=1.5,
             )
 
         fig2d.add_trace(go.Scatter(
@@ -693,22 +1127,28 @@ try:
             textfont=dict(size=11, color="black"),
             marker=dict(size=7, color="black"),
             hoverinfo="text",
-            showlegend=False
+            showlegend=False,
         ))
 
         for _, n_in in nodes_df.iterrows():
             ox, oz = float(n_in["X, м"]), float(n_in["Z, м"])
             if bool(n_in.get("Опора X", False)) and bool(n_in.get("Опора Z", False)):
                 fig2d.add_trace(go.Scatter(
-                    x=[ox], y=[oz - 0.14], mode="markers",
+                    x=[ox],
+                    y=[oz - 0.14],
+                    mode="markers",
                     marker=dict(symbol="triangle-up", size=14, color="crimson"),
-                    hoverinfo="skip", showlegend=False
+                    hoverinfo="skip",
+                    showlegend=False,
                 ))
             elif bool(n_in.get("Опора Z", False)):
                 fig2d.add_trace(go.Scatter(
-                    x=[ox], y=[oz - 0.14], mode="markers",
+                    x=[ox],
+                    y=[oz - 0.14],
+                    mode="markers",
                     marker=dict(symbol="triangle-up", size=14, color="darkorange"),
-                    hoverinfo="skip", showlegend=False
+                    hoverinfo="skip",
+                    showlegend=False,
                 ))
 
         fig2d.update_layout(
@@ -716,7 +1156,7 @@ try:
             yaxis=dict(title="Z, м", showgrid=True, zeroline=False, scaleanchor="x", scaleratio=1),
             height=460,
             margin=dict(l=20, r=20, t=20, b=20),
-            plot_bgcolor="white"
+            plot_bgcolor="white",
         )
         st.plotly_chart(fig2d, use_container_width=True, key="flat_2d_opt_tab3")
         st.caption("Цвета стержней: 🟢 зелёный — высокая загрузка (0.70–0.90); 🔵 синий — запас по гибкости/устойчивости (< 0.70); 🟠 оранжевый — предельная загрузка (0.90–1.00); 🔴 красный — перегрузка (> 1.0).")
@@ -727,9 +1167,15 @@ try:
             "Группа": res_df["Группа"],
             "Подобранный профиль": res_df["Подобранный профиль"],
             "Усилие N, кН": res_df["Усилие N, кН"],
-            "K_исп (прочность)": res_df["K прочн."],
-            "K_исп (устойчивость)": res_df["K устойч."],
-            "K_исп (гибкость)": res_df["K гибк."],
+            "K прочн. (п. 7.1.1)": res_df["K прочн."],
+            "K по Ru (п. 7.1.2)": res_df["K_исп по Ru (п. 7.1.2)"],
+            "K N+M (п. 9.1.1)": res_df["K_исп (п. 9.1.1)"],
+            "K уст. XOY": res_df["K_исп XOY (пп. 7.1.3, 7.2.2)"],
+            "K уст. XOZ": res_df["K_исп XOZ (пп. 7.1.3, 7.2.2)"],
+            "K гибк. XOY": res_df["K_исп гибк. XOY (п. 10.4.1)"],
+            "K гибк. XOZ": res_df["K_исп гибк. XOZ (п. 10.4.1)"],
+            "K стенка (п. 7.3)": res_df["K_исп стенка (пп. 7.3.2, 7.3.11, 8.5.1–8.5.8, 9.4.2, 9.4.3, 9.4.9)"],
+            "K полка (п. 7.3)": res_df["K_исп полка (пп. 7.3.8, 7.3.11, 8.5.18, 9.4.7, 9.4.9)"],
             "Наибольший K_исп": res_df["Нов. K_исп"],
             "Запас до 1,0 (1 - K_макс)": (1.0 - res_df["Нов. K_исп"]).round(3),
             "Сравнение с 1,0": res_df["Нов. K_исп"].apply(
@@ -740,3 +1186,4 @@ try:
 
 except Exception as exc:
     st.error(f"Ошибка расчёта: {exc}")
+
