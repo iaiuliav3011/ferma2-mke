@@ -114,77 +114,96 @@ CATALOG_MAP = {it["name"]: it for it in CATALOG_ITEMS}
 
 
 def filter_catalog_by_type(type_filter):
-    """Разделяет трубы со стенкой, сплошной прокат и фасонные профили без смешивания круглых и квадратных."""
+    """Строго изолирует каждый тип сечений по заголовку названия до скобки (A=...)."""
     if type_filter == "Все профили из базы":
         return CATALOG_ITEMS
 
-    is_solid = lambda n: ("2591" in n or "2590" in n or "полоса" in n.lower())
-    no_solid = [it for it in CATALOG_ITEMS if not is_solid(it["name"])]
-    round_marks = ("кр.", "кр ", "круг", "ø", "10704", "8732", "3262", "32931")
+    def head(name):
+        txt = str(name).split("(")[0].lower()
+        if ":" in txt:
+            txt = txt.split(":", 1)[1]
+        return txt.strip()
 
-    all_pipes = [
-        it for it in no_solid
-        if any(w in it["name"].lower() for w in ("труба", "30245", "8639", "8645", "10704", "8732", "3262", "32931"))
-    ]
+    def is_solid(name):
+        h = head(name)
+        return (
+            ("2591" in name or "2590" in name or "полоса" in h)
+            and "труба" not in h
+        )
 
-    if "Трубы квадратные (со стенкой" in type_filter:
-        res = [
-            it for it in all_pipes
-            if not any(rm in it["name"].lower() for rm in round_marks)
-            and (
-                any(sq in it["name"].lower() for sq in ("кв.", "кв ", "квадрат", "8639"))
-                or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) < 0.1)
-            )
-        ]
-        return res if res else all_pipes
+    def is_sq_pipe(name):
+        h = head(name)
+        return "труба" in h and ("кв." in h or "кв " in h or "квадрат" in h or "8639" in name)
 
-    if "Трубы прямоугольные (со стенкой" in type_filter:
-        res = [
-            it for it in all_pipes
-            if not any(rm in it["name"].lower() for rm in round_marks)
-            and (
-                any(rc in it["name"].lower() for rc in ("прям.", "прям ", "прямоугол", "8645"))
-                or (it["b_mm"] > 0 and it["h_mm"] > 0 and abs(it["b_mm"] - it["h_mm"]) >= 0.1)
-            )
-        ]
-        return res if res else all_pipes
+    def is_rect_pipe(name):
+        h = head(name)
+        return "труба" in h and ("пр." in h or "пр " in h or "прям" in h or "8645" in name)
 
-    if "Трубы круглые (со стенкой" in type_filter:
-        res = [
-            it for it in all_pipes
-            if any(rm in it["name"].lower() for rm in round_marks)
-            or (it["b_mm"] > 0 and it["h_mm"] <= 0.1)
-            or ("x" not in it["name"].lower() and "х" not in it["name"].lower())
-        ]
-        return res if res else all_pipes
+    def is_round_pipe(name):
+        h = head(name)
+        return (
+            "труба" in h
+            and not is_sq_pipe(name)
+            and not is_rect_pipe(name)
+            and ("кр." in h or "кр " in h or "круг" in h or "ø" in h or "10704" in name or "8732" in name or "3262" in name or "32931" in name)
+        )
 
-    if "Квадрат сплошной" in type_filter:
-        res = [
-            it for it in CATALOG_ITEMS
-            if "2591" in it["name"] or ("квадрат" in it["name"].lower() and "труба" not in it["name"].lower())
-        ]
-        return res if res else CATALOG_ITEMS
+    def is_any_pipe(name):
+        return "труба" in head(name) or is_sq_pipe(name) or is_rect_pipe(name) or is_round_pipe(name)
 
-    if "Круг сплошной" in type_filter:
-        res = [
-            it for it in CATALOG_ITEMS
-            if "2590" in it["name"] or ("круг" in it["name"].lower() and "труба" not in it["name"].lower())
-        ]
-        return res if res else CATALOG_ITEMS
+    def is_double_angle(name):
+        h = head(name)
+        return (
+            not is_any_pipe(name)
+            and (h.startswith("2l") or " 2l" in h or "спарен" in h or "парн" in h or "тавр" in h)
+        )
 
-    kw_map = {
-        "Уголки парные тавром (2L)": ("2l", "спарен"),
-        "Уголки равнополочные (ГОСТ 8509)": ("l ", "уголок", "8509"),
-        "Двутавры (ГОСТ Р 57837 / 8239)": ("двутавр", "57837", "8239", "26020"),
-        "Швеллеры (ГОСТ 8240)": ("швеллер", "8240"),
+    def is_single_angle(name):
+        h = head(name)
+        return (
+            not is_any_pipe(name)
+            and not is_double_angle(name)
+            and (h.startswith("l") or "уголок" in h or "8509" in name or "8510" in name)
+        )
+
+    def is_ibeam(name):
+        h = head(name)
+        return (
+            not is_any_pipe(name)
+            and not is_double_angle(name)
+            and not is_single_angle(name)
+            and ("двут" in h or "57837" in name or "8239" in name or "26020" in name)
+        )
+
+    def is_channel(name):
+        h = head(name)
+        return (
+            not is_any_pipe(name)
+            and not is_double_angle(name)
+            and not is_single_angle(name)
+            and not is_ibeam(name)
+            and ("швел" in h or "8240" in name or "8278" in name)
+        )
+
+    predicates = {
+        "Трубы квадратные (со стенкой": lambda n: not is_solid(n) and is_sq_pipe(n),
+        "Трубы прямоугольные (со стенкой": lambda n: not is_solid(n) and is_rect_pipe(n),
+        "Трубы круглые (со стенкой": lambda n: not is_solid(n) and is_round_pipe(n),
+        "Квадрат сплошной": lambda n: not is_any_pipe(n) and ("2591" in n or "кв." in head(n) or "квадрат" in head(n)),
+        "Круг сплошной": lambda n: not is_any_pipe(n) and ("2590" in n or "кр." in head(n) or "круг" in head(n)),
+        "Уголки парные тавром (2L)": is_double_angle,
+        "Уголки равнополочные (ГОСТ 8509)": is_single_angle,
+        "Двутавры (ГОСТ Р 57837 / 8239)": is_ibeam,
+        "Швеллеры (ГОСТ 8240)": is_channel,
     }
-    kws = kw_map.get(type_filter, ())
-    res = [
-        it for it in no_solid
-        if any(w in it["name"].lower() for w in kws)
-        and not ("Уголки равнополочные" in type_filter and it["name"].lower().startswith("2l"))
-    ]
-    return res if res else no_solid
+
+    for prefix, fn in predicates.items():
+        if prefix in type_filter:
+            res = [it for it in CATALOG_ITEMS if fn(it["name"])]
+            return res if res else CATALOG_ITEMS
+
+    return CATALOG_ITEMS
+
 
 
 def get_default_truss():
