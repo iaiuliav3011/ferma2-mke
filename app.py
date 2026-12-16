@@ -835,11 +835,11 @@ def select_truss_set(wrapped_profiles, checks):
         return None
 
     # Для решётки сортируем сначала по меньшей ширине, затем по большей толщине стенки (толстостенные трубы)
-    brace_by_thick = sorted(wrapped_profiles, key=lambda p: (p.b, p.A, -p.t))
-    b_sup = [p for p in brace_by_thick if checks["support_post"](p)]
-    b_de = [p for p in brace_by_thick if checks["diag_end"](p)]
-    b_dm = [p for p in brace_by_thick if checks["diag_mid"](p)]
-    b_post = [p for p in brace_by_thick if checks["post"](p)]
+    brace_by_mass = sorted(wrapped_profiles, key=lambda p: (p.A, p.b, p.t))
+    b_sup = [p for p in brace_by_mass if checks["support_post"](p)]
+    b_de = [p for p in brace_by_mass if checks["diag_end"](p)]
+    b_dm = [p for p in brace_by_mass if checks["diag_mid"](p)]
+    b_post = [p for p in brace_by_mass if checks["post"](p)]
 
     for top_p in passing_top:
         for bot_p in passing_bot:
@@ -847,13 +847,46 @@ def select_truss_set(wrapped_profiles, checks):
                 continue
 
             max_brace_b = min(top_p.b, bot_p.b)
-            sup_p = next((p for p in b_sup if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
-            diag_end_p = next((p for p in b_de if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
-            diag_mid_p = next((p for p in b_dm if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
-            post_p = next((p for p in b_post if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
-    
+            max_brace_t = min(top_p.t, bot_p.t)
+            sup_p = next(
+                (
+                    p for p in b_sup
+                    if p.b < max_brace_b - 1e-6
+                    and p.t <= max_brace_t + 1e-6
+                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+                ),
+                None,
+            )
+            diag_end_p = next(
+                (
+                    p for p in b_de
+                    if p.b < max_brace_b - 1e-6
+                    and p.t <= max_brace_t + 1e-6
+                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+                ),
+                None,
+            )
+            diag_mid_p = next(
+                (
+                    p for p in b_dm
+                    if p.b < max_brace_b - 1e-6
+                    and p.t <= max_brace_t + 1e-6
+                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+                ),
+                None,
+            )
+            post_p = next(
+                (
+                    p for p in b_post
+                    if p.b < max_brace_b - 1e-6
+                    and p.t <= max_brace_t + 1e-6
+                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+                ),
+                None,
+            )
             if None in (sup_p, diag_end_p, diag_mid_p, post_p):
                 continue
+
 
             return {
                 "top_chord": top_p,
