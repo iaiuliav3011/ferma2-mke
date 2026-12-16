@@ -821,8 +821,8 @@ import pandas as pd
 
 
 def select_truss_set(wrapped_profiles, checks):
-    """Толщина стенки > 3 мм; фиксирует пояса с максимальным K_исп (ближайшим к 1.0), затем подбирает решётку."""
-    valid = [p for p in wrapped_profiles if p.t > 3.0 + 1e-6]
+    """Толщина стенки > 2 мм; фиксирует пояса с максимальным K_исп (ближайшим к 1.0), затем подбирает решётку."""
+    valid = [p for p in wrapped_profiles if p.t > 2.0 + 1e-6]
     ordered = sorted(valid, key=lambda p: (p.A, -p.t, p.b))
 
     passing_top = [p for p in ordered if checks["top_chord"](p)]
