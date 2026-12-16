@@ -821,8 +821,9 @@ import pandas as pd
 
 
 def select_truss_set(wrapped_profiles, checks):
-    """Фиксирует пояса с максимальным K_исп (ближайшим к 1.0), затем подбирает решётку под их ширину."""
-    ordered = sorted(wrapped_profiles, key=lambda p: (p.A, -p.t, p.b))
+    """Толщина стенки >= 3 мм; сначала фиксируются минимальные пояса (K_исп ближе к 1.0), затем решётка."""
+    valid = [p for p in wrapped_profiles if p.t >= 3.0 - 1e-6]
+    ordered = sorted(valid, key=lambda p: (p.A, p.b, p.t))
 
     passing_top = [p for p in ordered if checks["top_chord"](p)]
     passing_bot = [p for p in ordered if checks["bot_chord"](p)]
@@ -834,70 +835,63 @@ def select_truss_set(wrapped_profiles, checks):
     if not (passing_top and passing_bot and passing_sup and passing_de and passing_dm and passing_post):
         return None
 
-    # Для решётки сортируем сначала по меньшей ширине, затем по большей толщине стенки (толстостенные трубы)
-    brace_by_mass = sorted(wrapped_profiles, key=lambda p: (p.A, p.b, p.t))
-    b_sup = [p for p in brace_by_mass if checks["support_post"](p)]
-    b_de = [p for p in brace_by_mass if checks["diag_end"](p)]
-    b_dm = [p for p in brace_by_mass if checks["diag_mid"](p)]
-    b_post = [p for p in brace_by_mass if checks["post"](p)]
-
     for top_p in passing_top:
-        for bot_p in passing_bot:
-            if bot_p.b > top_p.b + 1e-6:
-                continue
+        bot_p = next((p for p in passing_bot if p.b <= top_p.b + 1e-6), None)
+        if bot_p is None:
+            continue
 
-            max_brace_b = min(top_p.b, bot_p.b)
-            max_brace_t = min(top_p.t, bot_p.t)
-            sup_p = next(
-                (
-                    p for p in b_sup
-                    if p.b < max_brace_b - 1e-6
-                    and p.t <= max_brace_t + 1e-6
-                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
-                ),
-                None,
-            )
-            diag_end_p = next(
-                (
-                    p for p in b_de
-                    if p.b < max_brace_b - 1e-6
-                    and p.t <= max_brace_t + 1e-6
-                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
-                ),
-                None,
-            )
-            diag_mid_p = next(
-                (
-                    p for p in b_dm
-                    if p.b < max_brace_b - 1e-6
-                    and p.t <= max_brace_t + 1e-6
-                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
-                ),
-                None,
-            )
-            post_p = next(
-                (
-                    p for p in b_post
-                    if p.b < max_brace_b - 1e-6
-                    and p.t <= max_brace_t + 1e-6
-                    and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
-                ),
-                None,
-            )
-            if None in (sup_p, diag_end_p, diag_mid_p, post_p):
-                continue
+        max_brace_b = min(top_p.b, bot_p.b)
+        max_brace_t = min(top_p.t, bot_p.t)
+        sup_p = next(
+            (
+                p for p in passing_sup
+                if p.b < max_brace_b - 1e-6
+                and p.t <= max_brace_t + 1e-6
+                and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+            ),
+            None,
+        )
+        diag_end_p = next(
+            (
+                p for p in passing_de
+                if p.b < max_brace_b - 1e-6
+                and p.t <= max_brace_t + 1e-6
+                and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+            ),
+            None,
+        )
+        diag_mid_p = next(
+            (
+                p for p in passing_dm
+                if p.b < max_brace_b - 1e-6
+                and p.t <= max_brace_t + 1e-6
+                and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+            ),
+            None,
+        )
+        post_p = next(
+            (
+                p for p in passing_post
+                if p.b < max_brace_b - 1e-6
+                and p.t <= max_brace_t + 1e-6
+                and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])
+            ),
+            None,
+        )
+        if None in (sup_p, diag_end_p, diag_mid_p, post_p):
+            continue
 
-
-            return {
-                "top_chord": top_p,
-                "bot_chord": bot_p,
-                "support_post": sup_p,
-                "diag_end": diag_end_p,
-                "diag_mid": diag_mid_p,
-                "post": post_p,
-            }
+        return {
+            "top_chord": top_p,
+            "bot_chord": bot_p,
+            "support_post": sup_p,
+            "diag_end": diag_end_p,
+            "diag_mid": diag_mid_p,
+            "post": post_p,
+        }
 
     return None
+
 
 
 
