@@ -846,12 +846,12 @@ def select_truss_set(wrapped_profiles, checks):
             if bot_p.b > top_p.b + 1e-6:
                 continue
 
-            max_brace_b = top_p.b
-            sup_p = next((p for p in b_sup if p.b < max_brace_b - 1e-6 and p.raw["name"] != top_p.raw["name"]), None)
-            diag_end_p = next((p for p in b_de if p.b < max_brace_b - 1e-6 and p.raw["name"] != top_p.raw["name"]), None)
-            diag_mid_p = next((p for p in b_dm if p.b < max_brace_b - 1e-6 and p.raw["name"] != top_p.raw["name"]), None)
-            post_p = next((p for p in b_post if p.b < max_brace_b - 1e-6 and p.raw["name"] != top_p.raw["name"]), None)
-            if None in (sup_p, diag_end_p, diag_mid_p, post_p):
+            max_brace_b = min(top_p.b, bot_p.b)
+            sup_p = next((p for p in b_sup if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
+            diag_end_p = next((p for p in b_de if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
+            diag_mid_p = next((p for p in b_dm if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
+            post_p = next((p for p in b_post if p.b < max_brace_b - 1e-6 and p.raw["name"] not in (top_p.raw["name"], bot_p.raw["name"])), None)
+
                 continue
 
             return {
