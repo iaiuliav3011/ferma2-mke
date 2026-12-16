@@ -228,8 +228,6 @@ def get_default_truss():
     ]
     return pd.DataFrame(nodes), pd.DataFrame(elems), pd.DataFrame(loads)
 import numpy as np
-from catalog_utils import CATALOG_ITEMS, CATALOG_MAP
-
 
 def solve_truss_fem(nodes_df, elems_df, loads_df, profiles_list, E_mpa=206000.0, add_sw=False):
     """Статический МКЭ-расчёт фермы для одного загружения."""
@@ -342,7 +340,6 @@ def compute_combo_states(nodes_df, elems_df, loads_df, profiles_list, rsu_df, ad
 
     return combos, elem_geom_ref
 import math
-from catalog_utils import resolve_profile_geometry
 
 
 def calc_phi_sp16(lam, Ry_mpa, E_mpa=206000.0, alpha_crv=0.03, beta_crv=0.06):
@@ -553,9 +550,6 @@ def evaluate_element_across_rsu(
 
     return k_gov, gov_combo, gov_N, gov_chk, best
 import pandas as pd
-from catalog_utils import CATALOG_MAP
-from fem_solver import compute_combo_states
-from sp16_checks import evaluate_element_across_rsu
 
 
 def optimize_truss_sections(
@@ -764,9 +758,6 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from catalog_utils import CATALOG_ITEMS, STEEL_PROPS, filter_catalog_by_type, get_default_truss
-from optimizer import optimize_truss_sections
-
 st.set_page_config(page_title="Итерационный подбор сечений фермы (СП 16.13330 / SCAD)", layout="wide")
 st.title("Автоматический подбор сечений элементов фермы по СП 16.13330 и РСУ")
 
