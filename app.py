@@ -670,8 +670,7 @@ def select_truss_set(wrapped_profiles, checks):
     best_set = None
     best_mass = None
 
-
-        for top_p in passing_top:
+    for top_p in passing_top:
         bot_candidates = [p for p in passing_bot if p.b <= top_p.b + 1e-6]
         for bot_p in bot_candidates:
             max_brace_b = min(top_p.b, bot_p.b)
@@ -707,6 +706,9 @@ def select_truss_set(wrapped_profiles, checks):
                     "diag_mid": diag_mid_p,
                     "post": post_p,
                 }
+
+    return best_set
+
 
     return best_set
 
